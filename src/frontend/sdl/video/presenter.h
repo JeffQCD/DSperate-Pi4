@@ -63,6 +63,7 @@ public:
     u32 grid = 256;              // LCD grid brightness on a seam, 0..256 (256 = off)
     bool linear = false;         // video.linear
     u8 seam_blend = 0;           // video.seam: 1 blend, 2 blend in linear light
+    u8 filter_2d = 0;            // video.filter_2d: 1 light, 2 strong (a presenter that has it: filter_2d())
     Merge3D merge;               // the 3D merge (a nearest view)
     // Colour correction to apply to the frames as they are uploaded
     // (kern::colour_correct on the present thread); null: the frames
@@ -74,6 +75,7 @@ public:
   // Which API presents: the menu greys out what a presenter cannot do.
   enum class Kind : u8 { Vulkan };
   virtual Kind kind() const = 0;
+  virtual bool filter_2d() const { return false; }   // whether Params::filter_2d does anything
 
   // The output is `w`x`h` presented pixels now. Same: nothing to do.
   // Lost: the presenter cannot continue and Display falls back to software.

@@ -58,6 +58,11 @@ public:
   bool present(ScanoutOut& out, const u32* const fb[2], const View* views, int nviews, int rot, int lw, int lh, u8 inset_alpha,
                SDL_Rect drawn = SDL_Rect{0, 0, 0, 0}, u32 grid = 256,
                const gpu::kern::ColourLut* colour = nullptr, u32 filter = kNearest, const Merge3D* merge = nullptr);
+  // The 2D filter (present_v3d.frag KIND 5, 6): 0 off, 1 edges at 45 degrees, 2 the flatter slopes too. Every screen
+  // is then drawn first at 3x (or its 3D layer's scale, if more), 2D and 3D, and the view takes that picture.
+  // On Broadcom's V3D alone; elsewhere it does nothing.
+  void set_filter_2d(u32 level);
+  bool filter_2d_supported() const;
   // Canvas for the frontend's overlays (OSD, pause menu, notices) for the
   // coming frame: `lw`x`lh`, pitch `lw`, 0xAARRGGBB, alpha honoured,
   // host-cached. Pre-cleared where the frame before last drew.

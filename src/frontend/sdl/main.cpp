@@ -1243,6 +1243,9 @@ void take_quit_signals() {
 #endif
 
 
+// video.filter_2d as FramePresenter::Params has it.
+ds::u8 filter_2d_of(const std::string& v) { return v == "strong" ? 2 : v == "light" ? 1 : 0; }
+
 // [video] settings, re-read/re-applied from the pause menu, not just at boot.
 // parse_video() is pure (no SDL); open_displays() does the set_* calls that
 // must precede Display::open. The sink plan and dual-window order are
@@ -1253,6 +1256,7 @@ struct VideoSetup {
   ds::sdl::Display::IntScale int_scale = ds::sdl::Display::IntScale::Off;
   double grid_s = 0.0;      // 0..1 as configured
   u32    grid = 256;        // brightness kept on a seam, 0..256 (256 = off)
+  u8     filter_2d = 0;     // 1 light, 2 strong
   u8     seam_blend = 0;    // 0 dark, 1 blend, 2 blend in linear light
   u8     chunky = 0;
   int    chunky_cell = -1;
@@ -1312,6 +1316,7 @@ bool parse_video(const ds::sdl::Config& cfg, VideoSetup& vs) {
   vs.grid_s = std::min(1.0, std::max(0.0, cfg.real("video.lcd_grid", 0.0)));
   vs.grid = static_cast<u32>(std::lround((1.0 - vs.grid_s) * 256.0));
   vs.seam_blend = 0;
+  vs.filter_2d = filter_2d_of(cfg.str("video.filter_2d", "off"));
   {
     const std::string sm = cfg.str("video.seam", "dark");
     if (sm == "blend") vs.seam_blend = 1; else if (sm == "blend_linear") vs.seam_blend = 2;
@@ -1379,6 +1384,7 @@ bool open_displays(const VideoSetup& vs, ds::sdl::Display& display, ds::sdl::Dis
     display.set_chunky(vs.chunky != 0, vs.chunky_cell); display2.set_chunky(vs.chunky != 0, vs.chunky_cell);
     display.set_grid_strength(vs.linear ? 0.0 : vs.grid_s); display2.set_grid_strength(vs.linear ? 0.0 : vs.grid_s);
     display.set_seam_blend(vs.seam_blend); display2.set_seam_blend(vs.seam_blend);
+    display.set_filter_2d(vs.filter_2d); display2.set_filter_2d(vs.filter_2d);
     display.set_integer_scale(vs.int_scale); display2.set_integer_scale(vs.int_scale);
     if (keep) { display.set_layout(vs.layout); display2.set_layout(vs.layout); }
     else if (!display.open("DSperate", vs.scale, vs.fullscreen, vs.linear, vs.vsync, vs.layout, 0, vs.upper_display) ||
@@ -1394,6 +1400,7 @@ bool open_displays(const VideoSetup& vs, ds::sdl::Display& display, ds::sdl::Dis
   display.set_integer_scale(vs.int_scale);
   display.set_grid_strength(vs.linear ? 0.0 : vs.grid_s);
   display.set_seam_blend(vs.seam_blend);
+  display.set_filter_2d(vs.filter_2d);
   display.set_small_screen_fx(vs.small_screen_fx);
   if (!vs.linear) display.set_disp_grid(static_cast<u8>(((256 - vs.grid) * 255) / 256));
   if (keep) { display.set_layout(vs.layout); return true; }
@@ -2005,7 +2012,7 @@ static int run(int argc, char** argv) {
     if (!dsi_hle && !dsi_card) { dsi_title = rom; rom = nullptr; }
   }
   auto apply_cli = [&] { for (const char* k : {"paths.bios9", "paths.bios7", "paths.firmware", "paths.saves", "paths.states", "video.scale", "video.dual_window", "video.layout", "video.screen", "video.pip_alpha", "video.screen_gap", "video.dominant_ratio", "video.dominant_threshold", "video.small_screen_fx", "video.integer_scale",
-                                              "video.fullscreen", "video.linear", "video.lcd_grid", "video.colour", "video.chunky", "video.chunky_threshold", "video.chunky_cell", "video.seam", "video.sink", "video.disp", "video.fbdev", "video.gpu_present", "video.vsync", "audio.enabled", "audio.volume",
+                                              "video.fullscreen", "video.linear", "video.lcd_grid", "video.colour", "video.chunky", "video.chunky_threshold", "video.chunky_cell", "video.seam", "video.filter_2d", "video.sink", "video.disp", "video.fbdev", "video.gpu_present", "video.vsync", "audio.enabled", "audio.volume",
                                               "audio.mic", "emu.jit", "emu.timing", "emu.speed", "emu.limiter", "emu.pacing", "audio.buffer_size", "audio.latency_frames", "audio.hw_filter", "emu.frameskip", "emu.frameskip_mode", "emu.frameskip_capture", "video.aa", "video.gpu3d", "video.gpu3d_scale", "video.gpu3d_textures", "cart.preload", "emu.autosave_png", "emu.autoload", "cheevos.enabled", "cheevos.token_file", "cheevos.username"}) if (cli.has(k)) cfg.set(k, cli.str(k)); };
   apply_cli();
   const std::string bios9 = cfg.str("paths.bios9"), bios7 = cfg.str("paths.bios7");
@@ -4157,6 +4164,8 @@ sdl_ready:
       VideoSetup want;
       if (!parse_video(cfg, want) || want.layout.primary == vs.layout.primary) return;
       vs.layout.primary = want.layout.primary;
+      case ds::sdl::Dep::Filter2d:
+        return display.filter_2d_supported() ? "" : tr("ONLY ON THE RASPBERRY PI'S GPU, WITH THE VULKAN PRESENT");
       display.set_only_screen(vs.layout.primary);
       display2.set_only_screen(1 - vs.layout.primary);
       menu_dirty = true;
@@ -4286,6 +4295,7 @@ sdl_ready:
   ds::sdl::Rect toast_last{};          // what the canvas has to take back out
   constexpr int TOAST_FRAMES = 240;    // four seconds: long enough to read two lines
   constexpr int TOAST_INFO_FRAMES = 150;
+    if (is("video.filter_2d")) { display.set_filter_2d(filter_2d_of(v)); display2.set_filter_2d(filter_2d_of(v)); return; }
   constexpr int TOAST_SHOT_FRAMES = 90;   // a screenshot's notice: a glance
   // DSi state loaded without an SD card. Twice a toast's time.
   auto sd_note_toast = [&] {

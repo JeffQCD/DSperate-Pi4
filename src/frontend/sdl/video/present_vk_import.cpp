@@ -23,6 +23,7 @@ public:
   ~VkImportPresenter() override { if (!lost_) gpu_->flush(sink_); sink_.set_gpu_writes(false); }
 
   Kind kind() const override { return Kind::Vulkan; }
+  bool filter_2d() const override { return gpu_->filter_2d_supported(); }
   Fit fit(SDL_Window* win, int w, int h) override {
     if (w == sink_.width() && h == sink_.height()) return Fit::Same;
     if (sink_.reopen(win, w, h) && gpu_->reimport(sink_)) return Fit::Changed;
@@ -32,6 +33,7 @@ public:
   bool present(const u32* const fb[2], const View* views, int nviews, const Params& p) override {
     GpuPresent::View v[frontend::SCREENS];
     for (int i = 0; i < nviews && i < frontend::SCREENS; ++i) v[i] = GpuPresent::View{views[i].screen, sdl(views[i].rect), views[i].shown, views[i].blends, views[i].grid, views[i].plain};
+    gpu_->set_filter_2d(p.filter_2d);
     return gpu_->present(sink_, fb, v, nviews, p.rot, p.lw, p.lh, p.inset_alpha, sdl(p.drawn), p.grid, p.colour.get(),
                          p.linear ? GpuPresent::kBilinear : p.seam_blend == 1 ? GpuPresent::kSeamBlend : p.seam_blend == 2 ? GpuPresent::kSeamLinear : GpuPresent::kNearest, p.merge.any() ? &p.merge : nullptr);
   }

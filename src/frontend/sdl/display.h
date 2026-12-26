@@ -129,6 +129,8 @@ public:
   bool source_chunky() const { return src_gpu_; }
   // video.seam for the Vulkan present: 0 dark (the grid), 1 blend, 2 blend in linear light.
   void set_seam_blend(u8 mode) { seam_blend_ = mode; }
+  void set_filter_2d(u8 level) { filter_2d_ = level; }   // video.filter_2d, from the next frame on
+  bool filter_2d_supported() const { return gpu_ && gpu_->filter_2d(); }
   // Chunky is left plain on a view shown smaller than the screen (PiP inset, dominant secondary).
   bool chunky_on(int screen) const { return src_chunky_[screen]; }
   void set_grid_strength(double s) { grid_strength_ = s; }
@@ -309,6 +311,7 @@ private:
   bool          fullscreen_ = false;
   bool          linear_ = false;      // as opened: the GPU presenters filter by it
   u8            seam_blend_ = 0;      // set_seam_blend
+  u8            filter_2d_ = 0;
   bool          src_gpu_ = false;     // a GPU presenter shows chunky cells the core draws into src_side_
   int           open_w_ = 0, open_h_ = 0;   // window size when the scanout sink opened (settle_step)
   Layout        layout_;

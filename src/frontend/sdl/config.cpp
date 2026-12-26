@@ -410,6 +410,9 @@ R"(# DSperate settings. Command-line flags override this file. Two files next
 # console_volume = 20           # the console's volume, 0-31 (a DSi's 32 steps, 1.25 dB apart; 0 is
                                 # silent), under OSperate's supervisor, where the handheld's volume
                                 # keys are the console's: on a DSi they press its own, on a DS they
+# filter_2d = off               # the 2D art's steps smoothed as the frame is shown, any game's: off | light (45 degree
+                                # edges) | strong (flatter slopes too). The 3D keeps its own picture. It stands in
+                                # for grid, seam and linear. Vulkan present on Broadcom's V3D (Raspberry Pi 4) alone
                                 # walk the same steps. Kept as the keys leave it
 # jack = auto                   # the headphone jack moves the sound between the ALSA PCMs "speaker" and
                                 # "headphones" (SDL's ALSA driver), reopening the device: auto under

@@ -52,6 +52,7 @@ enum class Dep : u8 {
   DsiFirmware,        // DSi BIOS or firmware dumps are configured: the row is about the DSi
   HostBacklight,      // DSperate runs the panels' backlights (emu.host_backlight)
   Gpu3dScale,         // GPU 3D is on, on the Vulkan raster, and the windows can merge its image (the Vulkan present, no chunky cells)
+  Filter2d,           // the present that has the 2D filter (FramePresenter::filter_2d)
   Gpu3dTextures,      // as Gpu3dScale, on a raster above 1x that takes textures larger than the game's (Raster3D::large_textures)
 };
 
