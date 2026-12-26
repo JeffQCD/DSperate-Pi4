@@ -246,6 +246,13 @@ public:
   // Rects accumulate into one for the frame; passing nothing is harmless.
   void note_canvas_draw(int x, int y, int w, int h);
   void note_canvas_draw_all() { note_canvas_draw(0, 0, frame_w_, frame_h_); }
+
+  // The canvas for the frontend's own pages and labels. DS_UI_UPRIGHT=1: the rotation turns the game alone (one
+  // that is held sideways, on a television), so on the GPU present these are drawn unturned, on a canvas of the
+  // panel's own shape, and ui_draw() puts what was drawn on the overlay. Otherwise canvas() and note_canvas_draw().
+  bool ui_canvas(CanvasView& out);
+  void ui_draw(int x, int y, int w, int h);
+  void ui_draw_all() { if (ui_turned_) ui_draw(0, 0, frame_h_, frame_w_); else note_canvas_draw_all(); }
   SDL_Window* window() const { return win_; }
   u32 window_id() const { return win_ ? SDL_GetWindowID(win_) : 0; }
 
@@ -315,6 +322,9 @@ private:
   int               ptr_rot_ = 0;         // under turned_, the turn asked for: the one between SDL's pointer frame and ours
   int               phys_w_ = 0, phys_h_ = 0;   // the presented buffer's size (scaled_w_/h_ are logical)
   std::vector<u32>  stage_;               // the logical frame under rotation
+  bool              ui_turned_ = false;   // ui_canvas() gave the upright canvas below, for the overlay in ui_view_
+  CanvasView        ui_view_{};
+  std::vector<u32>  ui_stage_;            // clear between frames
   u32*              phys_px_ = nullptr;   // the presented buffer this frame, under rotation
   u32               phys_pitch_ = 0;
   Sink              panel_ = Sink::Count, want_ = Sink::Count;

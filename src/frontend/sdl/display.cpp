@@ -1184,6 +1184,36 @@ bool Display::canvas(CanvasView& out) const {
   return true;
 }
 
+bool Display::ui_canvas(CanvasView& out) {
+  static const bool upright = std::getenv("DS_UI_UPRIGHT") && std::getenv("DS_UI_UPRIGHT")[0] == '1';
+  ui_turned_ = false;
+  if (!upright || !gpu_ || !rotated()) return canvas(out);
+  if (!canvas(ui_view_)) return false;
+  ui_stage_.resize(static_cast<size_t>(ui_view_.w) * ui_view_.h);
+  ui_turned_ = true;
+  out = CanvasView{ui_stage_.data(), static_cast<u32>(ui_view_.h), ui_view_.h, ui_view_.w};
+  return true;
+}
+
+void Display::ui_draw(int x, int y, int w, int h) {
+  if (!ui_turned_) { note_canvas_draw(x, y, w, h); return; }
+  const int lw = ui_view_.w, lh = ui_view_.h;
+  const int x0 = std::max(0, x), y0 = std::max(0, y), x1 = std::min(lh, x + w), y1 = std::min(lw, y + h);
+  if (x0 >= x1 || y0 >= y1) return;
+  // rotate_out()'s mapping, the other way; what is clear leaves what an earlier page or label put there.
+  for (int py = y0; py < y1; ++py) {
+    u32* s = ui_stage_.data() + static_cast<size_t>(py) * lh;
+    for (int px = x0; px < x1; ++px) {
+      if (!s[px]) continue;
+      const int lx = rot_ == 270 ? lw - 1 - py : py, ly = rot_ == 270 ? px : lh - 1 - px;
+      ui_view_.px[static_cast<size_t>(ly) * ui_view_.pitch + lx] = s[px];
+      s[px] = 0;
+    }
+  }
+  if (rot_ == 270) note_canvas_draw(lw - y1, x0, y1 - y0, x1 - x0);
+  else note_canvas_draw(y0, lh - x1, y1 - y0, x1 - x0);
+}
+
 void Display::present() {
   struct NoteShown { ~NoteShown() { note_shown(); } } note_shown_on_exit;
   sync();

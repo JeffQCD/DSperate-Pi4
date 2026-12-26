@@ -3361,6 +3361,70 @@ GpuTrace g_gpu_trace;
 inline double now_ms() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 }
 
+// Above 1x, a narrow polygon that is part of a surface is no line: it shares a side with a polygon that is not
+// narrow, or with a narrow one that does. As a line on whole DS pixels it left its own place undrawn, and what is
+// behind the surface showed there: dots of the hair behind the head around the mouth and eyes of Style Savvy's
+// characters, whose faces are full of slivers. Sides are told by their ends' 28.4 positions. One no wider than an
+// eighth of a pixel stays a line whatever is beside it (The Dark Spire's walls' edges).
+struct NarrowSurface {
+  std::vector<u64> tab;        // open addressing: the sides of the polygons drawn as they are; 0 is free
+  std::vector<u8> state;       // per polygon: 1 narrow and undecided, 2 part of a surface
+  static u64 side(const Vertex& a, const Vertex& b) {
+    const u32 p = (static_cast<u32>(a.fx) & 0xFFFFu) << 16 | (static_cast<u32>(a.fy) & 0xFFFFu), q = (static_cast<u32>(b.fx) & 0xFFFFu) << 16 | (static_cast<u32>(b.fy) & 0xFFFFu);
+    return p == q ? 0 : p < q ? static_cast<u64>(p) << 32 | q : static_cast<u64>(q) << 32 | p;
+  }
+  size_t slot(u64 k) const { size_t i = static_cast<size_t>((k * 0x9E3779B97F4A7C15ull) >> 40) & (tab.size() - 1); while (tab[i] && tab[i] != k) i = (i + 1) & (tab.size() - 1); return i; }
+  // Width over the line through the two vertices farthest apart, squared, times that length squared (gpu_line_quad's).
+  static bool narrow(const Gpu3D& gx, const Polygon& p, bool* thread) {
+    s64 far = -1, wide = 0; u32 ia = 0, ib = 0;
+    for (u32 j = 0; j < p.nverts; ++j) for (u32 k = j + 1; k < p.nverts; ++k) {
+      const Vertex &a = gx.vertex(p.vtx[j]), &b = gx.vertex(p.vtx[k]);
+      const s64 ex = a.fx - b.fx, ey = a.fy - b.fy, d = ex * ex + ey * ey;
+      if (d > far) { far = d; ia = j; ib = k; }
+    }
+    const Vertex &a = gx.vertex(p.vtx[ia]), &b = gx.vertex(p.vtx[ib]);
+    for (u32 j = 0; j < p.nverts; ++j) {
+      const Vertex& c = gx.vertex(p.vtx[j]);
+      const s64 cross = static_cast<s64>(b.fx - a.fx) * (c.fy - a.fy) - static_cast<s64>(b.fy - a.fy) * (c.fx - a.fx);
+      wide = std::max(wide, cross * cross);
+    }
+    *thread = wide <= 4 * far;
+    return wide < 256 * far;
+  }
+  void build(const Gpu3D& gx, const Polygon* const* polys, u32 npoly) {
+    state.assign(npoly, 0);
+    size_t sides = 0;
+    for (u32 i = 0; i < npoly; ++i) sides += polys[i]->nverts;
+    size_t cap = 64;
+    while (cap < sides * 2 + 2) cap *= 2;
+    tab.assign(cap, 0);
+    std::vector<u32>& left = left_; left.clear();
+    const auto add = [&](const Polygon& p) {
+      for (u32 j = 0; j < p.nverts; ++j) if (const u64 k = side(gx.vertex(p.vtx[j]), gx.vertex(p.vtx[j + 1 == p.nverts ? 0 : j + 1]))) tab[slot(k)] = k;
+    };
+    for (u32 i = 0; i < npoly; ++i) {
+      const Polygon& p = *polys[i];
+      if (p.degenerate || p.shadow_mask || p.shadow || ((p.attr >> 16) & 0x1F) == 0) continue;
+      bool thread = false;
+      if (((p.texparam >> 26) & 7) == 0 && narrow(gx, p, &thread)) { if (!thread) { state[i] = 1; left.push_back(i); } }
+      else add(p);
+    }
+    for (bool more = true; more;) {   // surfaces made of several narrow ones side by side
+      more = false;
+      for (u32 i : left) {
+        if (state[i] != 1) continue;
+        const Polygon& p = *polys[i];
+        for (u32 j = 0; j < p.nverts; ++j) {
+          const u64 k = side(gx.vertex(p.vtx[j]), gx.vertex(p.vtx[j + 1 == p.nverts ? 0 : j + 1]));
+          if (k && tab[slot(k)] == k) { state[i] = 2; add(p); more = true; break; }
+        }
+      }
+    }
+  }
+private:
+  std::vector<u32> left_;
+};
+
 // A polygon narrower than a pixel: its vertices all on one line, or nearly. The DS's raster
 // fills at least a pixel a row between a polygon's edges, so such a polygon
 // is a line one pixel wide (The Dark Spire draws its wireframe dungeon with
@@ -3432,6 +3496,8 @@ bool Renderer3D::gpu_submit(const Gpu3D& gx, const Polygon* const* polys, u32 np
   u32 sc_cap = 0, nsc = 0; Raster3D::Scissor* const sc_buf = lean_->scissor_buffer(&sc_cap);
   lean_->scissor_count(0);
   const bool alpha_all_fail = rs_->alpha_ref >= 31;
+  static thread_local NarrowSurface surface;
+  bool surface_built = false;
   for (u32 i = 0; i < npoly; ++i) {
     const Polygon& p = *polys[i];
     if (p.degenerate) continue;
@@ -3461,9 +3527,16 @@ bool Renderer3D::gpu_submit(const Gpu3D& gx, const Polygon* const* polys, u32 np
       xmin = std::min(xmin, d.sx); xmax = std::max(xmax, d.sx);
     }
     o.xmin = xmin; o.xmax = xmax;
-    const bool as_line = wire || (!p.shadow_mask && !p.shadow && ((p.texparam >> 26) & 7) == 0);
+    bool as_line = wire || (!p.shadow_mask && !p.shadow && ((p.texparam >> 26) & 7) == 0);
     s32 mid2x = 0, mid2y = 0; bool steep_edge = false;
     if (wire) { mid2x = gv[nv].sx + gv[nv + 1].sx; mid2y = gv[nv].sy + gv[nv + 1].sy; steep_edge = std::abs(gv[nv + 1].sy - gv[nv].sy) >= std::abs(gv[nv + 1].sx - gv[nv].sx); }
+    if (as_line && !wire && lean_->scale2() > 2) {   // a narrow polygon of a surface is drawn as it is
+      bool thread = false;
+      if (NarrowSurface::narrow(gx, p, &thread) && !thread) {
+        if (!surface_built) { surface.build(gx, polys, npoly); surface_built = true; }
+        as_line = surface.state[i] != 2;
+      }
+    }
     if (as_line && gpu_line_quad(o, gv + nv)) {
       if (wire) {
         // The outline is the polygon's own outermost pixels: its right side

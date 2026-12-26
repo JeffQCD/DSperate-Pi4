@@ -2606,10 +2606,10 @@ sdl_ready:
       display.finish_views();
       if (dual_window) display2.finish_views();
       ds::sdl::Display::CanvasView cv;
-      if (on_canvas && display.canvas(cv)) {
+      if (on_canvas && display.ui_canvas(cv)) {
         paint(ds::sdl::Canvas{cv.px, cv.pitch, cv.w, cv.h});
         // Whole canvas: nothing else redraws the letterbox around it.
-        display.note_canvas_draw_all();
+        display.ui_draw_all();
       }
       display.present();
       if (dual_window) display2.present();
@@ -2617,9 +2617,9 @@ sdl_ready:
     } else {
       // GPU present scales on its own: the overlay goes on its plane, as the pause menu's does.
       ds::sdl::Display::CanvasView cv;
-      if (on_canvas && display.canvas(cv)) {
+      if (on_canvas && display.ui_canvas(cv)) {
         paint(ds::sdl::Canvas{cv.px, cv.pitch, cv.w, cv.h});
-        display.note_canvas_draw_all();
+        display.ui_draw_all();
       }
       display.draw(fb);
       if (dual_window) display2.draw(fb);
@@ -5208,9 +5208,9 @@ sdl_ready:
           display.finish_views();
           if (dual_window) display2.finish_views();
           ds::sdl::Display::CanvasView cv;
-          if (on_canvas && display.canvas(cv)) {
+          if (on_canvas && display.ui_canvas(cv)) {
             menu.draw(ds::sdl::Canvas{cv.px, cv.pitch, cv.w, cv.h});
-            display.note_canvas_draw_all();
+            display.ui_draw_all();
           }
           display.present();
           if (dual_window) display2.present();
@@ -5221,9 +5221,9 @@ sdl_ready:
           set_scale_targets(target, false);
         } else {
           ds::sdl::Display::CanvasView cv;
-          if (on_canvas && display.canvas(cv)) {
+          if (on_canvas && display.ui_canvas(cv)) {
             menu.draw(ds::sdl::Canvas{cv.px, cv.pitch, cv.w, cv.h});
-            display.note_canvas_draw_all();
+            display.ui_draw_all();
           }
           display.draw(fb);
           if (dual_window) display2.draw(fb);
@@ -5813,13 +5813,13 @@ sdl_ready:
         display.finish_views();
         if (dual_window) display2.finish_views();
         ds::sdl::Display::CanvasView cv;
-        if (display.canvas_capable() && display.canvas(cv)) {
+        if (display.canvas_capable() && display.ui_canvas(cv)) {
           const ds::sdl::Canvas c{cv.px, cv.pitch, cv.w, cv.h};
           // Nothing repaints the letterbox, so each overlay must note what it covered.
-          const auto note = [&](const ds::sdl::Rect& r) { display.note_canvas_draw(r.x, r.y, r.w, r.h); };
+          const auto note = [&](const ds::sdl::Rect& r) { display.ui_draw(r.x, r.y, r.w, r.h); };
           if (slot_osd) note(draw_label(c, slot_text.c_str(), false));
           if (fps_field) note(draw_label(c, fps_text.c_str(), true));
-          if (menu_over_live) { menu.draw(c); display.note_canvas_draw_all(); }
+          if (menu_over_live) { menu.draw(c); display.ui_draw_all(); }
           // Toast's area must be handed back even the frame it stops drawing.
           if (toast_on()) {
             draw_toast_on(c);
@@ -5917,14 +5917,14 @@ sdl_ready:
         // Overlay layer where there is one: labels go on the panel's own pixels.
         ds::sdl::Display::CanvasView ocv;
         const bool want_osd = slot_osd || fps_field || toast_on() || menu_over_live;
-        const bool osd_on_canvas = display.canvas_capable() && want_osd && display.canvas(ocv);
+        const bool osd_on_canvas = display.canvas_capable() && want_osd && display.ui_canvas(ocv);
         if (osd_on_canvas) {
           const ds::sdl::Canvas c{ocv.px, ocv.pitch, ocv.w, ocv.h};
-          const auto note = [&](const ds::sdl::Rect& r) { display.note_canvas_draw(r.x, r.y, r.w, r.h); };
+          const auto note = [&](const ds::sdl::Rect& r) { display.ui_draw(r.x, r.y, r.w, r.h); };
           if (slot_osd) note(draw_label(c, slot_text.c_str(), false));
           if (fps_field) note(draw_label(c, fps_text.c_str(), true));
-          if (toast_on()) { draw_toast_on(c); display.note_canvas_draw_all(); }
-          if (menu_over_live) { menu.draw(c); display.note_canvas_draw_all(); }
+          if (toast_on()) { draw_toast_on(c); display.ui_draw_all(); }
+          if (menu_over_live) { menu.draw(c); display.ui_draw_all(); }
         }
         // After the cursor, so overlays on the bottom screen keep the crosshair.
         if (!osd_on_canvas && want_osd) {
