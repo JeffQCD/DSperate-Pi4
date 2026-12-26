@@ -1244,7 +1244,11 @@ void take_quit_signals() {
 
 
 // video.filter_2d as FramePresenter::Params has it.
-ds::u8 filter_2d_of(const std::string& v) { return v == "strong" ? 2 : v == "light" ? 1 : 0; }
+ds::u8 filter_2d_of(const std::string& v) {
+  static const char* const names[] = {"off", "light", "strong", "lcd_grid", "ds_lite", "crt_pi", "crt_royale"};
+  for (ds::u8 i = 0; i < 7; ++i) if (v == names[i]) return i;
+  return 0;
+}
 
 // [video] settings, re-read/re-applied from the pause menu, not just at boot.
 // parse_video() is pure (no SDL); open_displays() does the set_* calls that
@@ -1256,7 +1260,7 @@ struct VideoSetup {
   ds::sdl::Display::IntScale int_scale = ds::sdl::Display::IntScale::Off;
   double grid_s = 0.0;      // 0..1 as configured
   u32    grid = 256;        // brightness kept on a seam, 0..256 (256 = off)
-  u8     filter_2d = 0;     // 1 light, 2 strong
+  u8     filter_2d = 0;     // 1 light, 2 strong, 3-6 a screen's pattern
   u8     seam_blend = 0;    // 0 dark, 1 blend, 2 blend in linear light
   u8     chunky = 0;
   int    chunky_cell = -1;

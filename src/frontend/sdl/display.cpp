@@ -119,6 +119,7 @@ void Display::presented_size(int& w, int& h) const {
 
 void Display::scale_canvas(int& w, int& h) const {
   if (!gpu_ || !out_ || !out_->scales() || w <= 0 || h <= 0) return;
+  if (filter_2d_ >= 3 && gpu_->filter_2d()) return;   // a screen filter draws the panel's own pixels
   const int lw = rotated() ? h : w, lh = rotated() ? w : h;
   View v[SCREENS] = {};
   int n = SCREENS;
@@ -560,7 +561,11 @@ bool Display::prepare_gpu(GpuFrame& f) {
 void Display::split_views(GpuFrame& f) const {
   FramePresenter::Params& p = f.params;
   p.parts = 0;
-  if (!out_ || !out_->takes_parts() || src_gpu_ || f.n != 2 || !f.v[0].shown || !f.v[1].shown) return;
+  if (!out_ || !out_->takes_parts() || src_gpu_ || f.n != 2) return;
+  // A screen filter's pattern is the panel's own pixels across and smooth lines down: three rows to each of the DS's are
+  // drawn and the display controller makes the rest. One screen alone gains by it too.
+  const bool pattern = p.filter_2d >= 3;
+  if (pattern ? !f.v[0].shown && !f.v[1].shown : !f.v[0].shown || !f.v[1].shown) return;
   int pw = 0, ph = 0;
   SDL_GetWindowSize(win_, &pw, &ph);
   if (turned_) std::swap(pw, ph);
@@ -568,19 +573,23 @@ void Display::split_views(GpuFrame& f) const {
   View on[SCREENS] = {};
   place(layout_, plw, plh, on, int_scale_);
   const int full = 128 * static_cast<int>(layer_scale2_);
-  if (full < 768) return;   // no layer finer than the panel's scale to gain by
+  if (full < 768 && !pattern) return;   // no layer finer than the panel's scale to gain by
   frontend::Rect at[2];
   s64 drawn = 0;
+  int n = 0, which[2] = {};
   for (int i = 0; i < 2; ++i) {
+    if (!f.v[i].shown && !on[i].shown) continue;
+    which[n++] = i;
     if (on[i].screen != f.v[i].screen || !on[i].shown || on[i].rect.w < 256 || on[i].rect.h < 192) return;
     if ((f.v[i].blends && p.inset_alpha < 255) || (f.v[i].grid && p.grid < 256)) return;
     const int w = on[i].rect.w;
     const int want = w * 10 >= full * 9 ? full : w > 576 ? 768 : w > 288 ? 512 : 256;
-    at[i] = frontend::Rect{0, 0, want, want * 3 / 4};
-    drawn += static_cast<s64>(want) * want * 3 / 4;
+    at[i] = pattern ? frontend::Rect{0, 0, w, std::min(on[i].rect.h, 576)} : frontend::Rect{0, 0, want, want * 3 / 4};
+    drawn += static_cast<s64>(at[i].w) * at[i].h;
   }
-  if (drawn * 5 > static_cast<s64>(p.lw) * p.lh * 4) return;   // little to gain
-  if (at[0].w + at[1].w <= p.lw && std::max(at[0].h, at[1].h) <= p.lh) at[1].x = at[0].w;
+  if (!pattern && drawn * 5 > static_cast<s64>(p.lw) * p.lh * 4) return;   // little to gain
+  if (n == 1) { if (at[which[0]].w > p.lw || at[which[0]].h > p.lh) return; }
+  else if (at[0].w + at[1].w <= p.lw && std::max(at[0].h, at[1].h) <= p.lh) at[1].x = at[0].w;
   else if (at[0].h + at[1].h <= p.lh && std::max(at[0].w, at[1].w) <= p.lw) at[1].y = at[0].h;
   else return;
   const auto turn = [this](const frontend::Rect& r, int lw, int lh) {
@@ -591,12 +600,13 @@ void Display::split_views(GpuFrame& f) const {
       default:  return r;
     }
   };
-  for (int i = 0; i < 2; ++i) {
+  for (int k = 0; k < n; ++k) {
+    const int i = which[k];
     f.v[i].rect = at[i];
     const frontend::Rect s = turn(at[i], p.lw, p.lh), d = turn(on[i].rect, plw, plh);
-    p.part[i] = ScanoutOut::Part{s.x, s.y, s.w, s.h, d.x, d.y, d.w, d.h};
+    p.part[k] = ScanoutOut::Part{s.x, s.y, s.w, s.h, d.x, d.y, d.w, d.h};
   }
-  p.parts = 2;
+  p.parts = n;
 }
 
 bool Display::merge3d_ok() const { return merge3d_block() == MergeBlock::None; }

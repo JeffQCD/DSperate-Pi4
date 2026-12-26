@@ -62,7 +62,7 @@ public:
     u32 grid = 256;              // LCD grid brightness on a seam, 0..256 (256 = off)
     bool linear = false;         // video.linear
     u8 seam_blend = 0;           // video.seam: 1 blend, 2 blend in linear light
-    u8 filter_2d = 0;            // video.filter_2d: 1 light, 2 strong (a presenter that has it: filter_2d())
+    u8 filter_2d = 0;            // video.filter_2d: 1 light, 2 strong, 3-6 a screen's pattern (a presenter that has it: filter_2d())
     Merge3D merge;               // the 3D merge (a nearest view)
     // The rects (in lw x lh, a corner of the output) are shown each at its own place on the panel by the sink
     // (ScanoutOut::set_parts); 0: the output is the panel's picture.

@@ -25,7 +25,8 @@ Like the original, this was written with a lot of AI help.
 | **GPU 3D on the Pi 4** | The original's Vulkan 3D does not start on the Pi 4. Here it does, with a path made for its GPU | menu: `GPU 3D` · `gpu3d = false` |
 | **3D at up to 4x** | 3x holds 60 fps in the games measured | menu: `GPU 3D SCALE` · `gpu3d_scale = 1` |
 | **Textures at up to 4x** | Any game's, with nothing to prepare. Each is redrawn once and kept in memory | menu: `3D TEXTURES` · `gpu3d_textures = 1` |
-| **2D filter** | Smooths the steps of what is not 3D: text, backgrounds, characters. Live, in any game | menu: `2D FILTER` · `filter_2d = off` |
+| **2D filter** | Smooths the steps of what is not 3D: text, backgrounds, characters. Live, in any game | menu: `FILTER` · `filter_2d = off` |
+| **Screen filters** | Instead of the 2D filter, the look of a screen: two LCDs and two flat televisions. In every layout | menu: `FILTER` · `filter_2d = off` |
 | **Scaling by the display controller** | The GPU draws a smaller picture and KMS stretches it to the TV | `DS_KMS_SCALE=0` |
 | **Each screen on its own KMS plane** | With screens of different sizes (`side`, `dominant`, `pip`) the GPU draws each at the size that suits it and KMS puts each in its place | `DS_KMS_PARTS=0` |
 | **`SIDE` layout** | The main screen at full height, the other one small beside it, covering nothing | menu: `LAYOUT` · `layout = vertical` |
@@ -49,13 +50,31 @@ filter's.
 
 ### 2D filter
 
-Off on the left, `STRONG` on the right. `LIGHT` takes the 45 degree edges
+Off on the left, `2D STRONG` on the right. `2D LIGHT` takes the 45 degree edges
 alone, at the same cost:
 
 ![Sonic Rush and Phantom Hourglass, without and with the 2D filter](docs/pi4/filter-2d.png)
 
 It takes 1 to 3.5 ms of GPU time a frame. Dithered art, such as the grass of
 Kirby: Squeak Squad, turns into small strokes: `OFF` is better there.
+
+### Screen filters
+
+They are in the same `FILTER` option, one or the other: a screen's pattern is
+drawn over the game's own pixels, not over smoothed ones.
+
+![Kirby Super Star Ultra without a filter and with each of the four](docs/pi4/screen-filters.png)
+
+| Menu | `filter_2d =` | What it is | GPU time a frame, over no filter |
+|---|---|---|---|
+| `LCD GRID` | `lcd_grid` | A dark line round each pixel | 2.6 ms |
+| `DS LITE` | `ds_lite` | Red, green and blue stripes in each pixel, and that screen's softer colours | 3.4 ms |
+| `CRT PI` | `crt_pi` | Soft scanlines, after crt-pi without its darkening | 2.1 ms |
+| `CRT ROYALE` | `crt_royale` | Beams that widen with the brightness, a slot mask and a faint glow, after crt-royale | 4.1 ms |
+
+Measured on the world map of New Super Mario Bros., the heaviest scene tried
+here: 60 fps with all four. On a small second screen the pattern is fainter,
+for lack of pixels to draw it with.
 
 ### This game or all of them
 
@@ -148,7 +167,7 @@ changes it).
 ## If a game is slow or looks wrong
 
 1. Lower `GPU 3D SCALE` to 2.5 or 2.
-2. Set `2D FILTER` to `OFF`, and `3D TEXTURES` to `2X` or `OFF`.
+2. Set `FILTER` to `OFF`, and `3D TEXTURES` to `2X` or `OFF`.
 3. Keep `ANTI-ALIASING` off: at 2x and above it does not fit in a frame.
 4. Under `[emu]`, `timing = fast` is lighter on the CPU and less accurate.
 5. Set `GPU 3D` to `OFF`: the CPU draws the 3D, at the DS's resolution. If the

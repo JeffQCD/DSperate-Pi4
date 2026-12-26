@@ -27,6 +27,13 @@ layout(constant_id = 0) const uint KIND = 0u;
 // 7: 6 where no corner is cut: the pixel as it is.
 layout(constant_id = 1) const uint FEAT = 255u;
 layout(binding = 8) uniform sampler2D corners;
+// The screen filters (video.filter_2d; gpu_present.cpp Impl::screen_filter): a view at the panel's own pixels, from the
+// picture 7 made. v: DS pixels; s.xy: DS pixels a panel pixel, s.z: the picture's texels a DS pixel, s.w: how much of the
+// pattern a view this size can show; b.y: the pattern's mean brightness taken back, b.z: 9's
+// lines between the rows (floats).
+// 8: a portable's LCD, a dark line round each pixel. 9: the DS Lite's, its red, green and blue stripes and its colours.
+// 10: a television after crt-pi: soft scanlines and a faint mask, as bright as without. 11: one after crt-royale: beams
+//    that widen with the brightness, a slot mask and a glow. 12: the glow of 11, over the screen at half its size.
 
 float grey(int x, int y) { return dot(unpackUnorm4x8(src[pc.b.z + uint(y + x)]).bgr, vec3(76.0, 150.0, 29.0)); }
 
@@ -114,7 +121,68 @@ vec4 smoothed() {
   return vec4(a, 1.0);
 }
 
+vec3 sharp() {   // the picture by blended seams (KIND 1)
+  vec2 d = pc.s.xy * pc.s.z, a = v * pc.s.z - d * 0.5, f = floor(a);
+  return texture(merged, (f + 0.5 + clamp((a - f - 1.0) / d + 1.0, 0.0, 1.0)) / (vec2(256.0, 192.0) * pc.s.z)).rgb;
+}
+// The picture at a place in DS pixels. One of a screen without 3D has a texel to each (FEAT 1 clear): its edges are then
+// brought to a third of a pixel, as they come out of a picture at 3x.
+vec3 at(float x, float y) {
+  vec2 p = vec2(x, y);
+  if ((FEAT & 1u) == 0u) { vec2 i = floor(p - 0.5); p = i + 0.5 + clamp((p - i) * 3.0 - 2.5, 0.0, 1.0); }
+  return texture(merged, p * (1.0 / vec2(256.0, 192.0))).rgb;
+}
+vec3 glow() { vec3 g = texture(corners, v * (0.5 / vec2(256.0, 192.0))).rgb; return g * g; }
+// How much of the pixel is on a line `w` DS pixels wide between two of the DS's.
+vec2 lines(float w) { return clamp((w * 0.5 - abs(v - round(v))) / pc.s.xy + 0.5, 0.0, 1.0); }
+float most(vec3 c) { return max(c.r, max(c.g, c.b)); }
+
+vec3 lcd_grid() {
+  vec3 c = sharp();
+  vec2 g = lines(max(pc.s.x, 0.2));
+  float f = 1.0 - 0.34 * pc.s.w * max(g.x, g.y), l = most(c);
+  return min(c * uintBitsToFloat(pc.b.y), 1.0) * (f + (1.0 - f) * 0.15 * l);
+}
+vec3 ds_lite() {
+  vec3 c = at(v.x, v.y);
+  c *= c;
+  c = vec3(dot(c, vec3(0.9235, 0.0697, 0.0068)), dot(c, vec3(0.045, 0.892, 0.063)), dot(c, vec3(0.045, 0.0585, 0.8965)));
+  vec3 x = fract(v.x + vec3(0.3333333, 0.0, 0.6666667)) - 0.5, m = 1.0 - 4.0 * x * x;   // each colour's stripe
+  m = 1.0 - pc.s.w * (0.55 - 0.55 * m * m);
+  m *= 1.0 - uintBitsToFloat(pc.b.z) * clamp((max(0.6 * pc.s.y, 0.12) - 0.5 + abs(fract(v.y) - 0.5)) / pc.s.y + 0.5, 0.0, 1.0);
+  float l = 0.30 * most(c);
+  return sqrt(min(c * (m * (uintBitsToFloat(pc.b.y) * (1.0 - l)) + l), 1.0));
+}
+vec3 crt_pi() {
+  float z = floor(v.y) + 0.5, d = v.y - z;
+  vec3 c = at(v.x, z + d * 0.8);
+  c *= c;
+  float y = (1.0 - 2.3 * pc.s.w * d * d) * uintBitsToFloat(pc.b.y);
+  bool odd = (uint(v.x / pc.s.x) & 1u) != 0u;
+  vec3 m = odd ? vec3(0.9, 1.0, 0.9) : vec3(1.0, 0.9, 1.0);
+  float l = 0.4 * most(c);
+  return sqrt(min(c * (m * (y * (1.0 - l)) + l), 1.0));
+}
+vec3 crt_royale() {
+  // A dim beam is narrow and a bright one meets the next: the sum of the two nearest, of the same colour, by the
+  // distance to the line's middle (gaussians of 0.21 to 0.38 of a line).
+  float z = floor(v.y) + 0.5, d = v.y - z, dd = d * d;
+  vec3 c = at(v.x, z + d * 0.6);
+  float r = most(c);
+  float beam = mix(1.9 / (1.0 + 22.0 * dd), 1.08 - 1.26 * dd, r * (1.7 - 0.7 * r));
+  vec3 o = c * c * mix(1.0, beam, pc.s.w);
+  float x = floor(v.x * (1.0 / pc.s.x)), t = floor(x * 0.33334), k = x - t * 3.0;
+  vec3 m = vec3(k < 0.5 ? 1.0 : 0.45, k == 1.0 ? 1.0 : 0.45, k > 1.5 ? 1.0 : 0.45);
+  m *= fract(floor(v.y / pc.s.y) * 0.25 + t * 0.5) < 0.2 ? 0.8 * uintBitsToFloat(pc.b.y) : uintBitsToFloat(pc.b.y);
+  float l = 0.35 * r * r;
+  return sqrt(min(o * (m * (1.0 - l) + l) * 1.04 + 0.05 * glow(), 1.0));
+}
+vec3 make_glow() {   // wide enough for a glow with five reads, each of four texels
+  return 0.2 * (at(v.x, v.y) + at(v.x - 3.5, v.y - 1.5) + at(v.x + 1.5, v.y - 3.5) + at(v.x + 3.5, v.y + 1.5) + at(v.x - 1.5, v.y + 3.5));
+}
+
 void main() {
+  if (KIND >= 8u) { dst = vec4(KIND == 8u ? lcd_grid() : KIND == 9u ? ds_lite() : KIND == 10u ? crt_pi() : KIND == 11u ? crt_royale() : make_glow(), 1.0); return; }
   if (KIND == 5u) { dst = find_corners(); return; }
   if (KIND == 6u) { dst = smoothed(); return; }
   if (KIND == 7u) { dst = vec4(seen(ivec2(v), (FEAT & 49u) == 1u ? texelFetch(layer3d, ivec2(v * pc.s.z), 0) : uvec4(0u)), 1.0); return; }

@@ -28,7 +28,7 @@ const Choice kChunky[]   = {{"false", N_("OFF")}, {"mean", N_("DEFAULT")}, {"ext
 const Choice kColourProfile[] = {{"off", N_("OFF")}, {"nds", N_("DS")}, {"nds_lite", N_("DS LITE")}};
 const Choice kAa[]       = {{"false", N_("OFF")}, {"true", N_("ON")}, {"ds", N_("DS")}};
 const Choice kGpuScale[] = {{"1", "1X"}, {"1.5", "1.5X"}, {"2", "2X"}, {"2.5", "2.5X"}, {"3", "3X"}, {"3.5", "3.5X"}, {"4", "4X"}};
-const Choice kFilter2d[] = {{"off", N_("OFF")}, {"light", N_("LIGHT")}, {"strong", N_("STRONG")}};
+const Choice kFilter2d[] = {{"off", N_("OFF")}, {"light", N_("2D LIGHT")}, {"strong", N_("2D STRONG")}, {"lcd_grid", "LCD GRID"}, {"ds_lite", "DS LITE"}, {"crt_pi", "CRT PI"}, {"crt_royale", "CRT ROYALE"}};
 const Choice kGpuTextures[] = {{"1", N_("OFF")}, {"2", "2X"}, {"4", "4X"}};
 const Choice kScreen[]   = {{"top", N_("TOP")}, {"bottom", N_("BOTTOM")}};
 // GBATEK's order, matching the firmware.
@@ -215,8 +215,8 @@ const Setting kVideoSettings[] = {
        N_("THE MOST THE GPU DRAWS 3D AT, TIMES THE DS'S (VULKAN ONLY). A SMALLER VIEW TAKES LESS. 2D STAYS AS IT IS")),
   pick("video.gpu3d_textures", N_("3D TEXTURES"), kGpuTextures, 3, "1", FlagLive, Dep::Gpu3dTextures,
        N_("THE MOST THE 3D'S TEXTURES ARE REDRAWN AT, TIMES THEIR SIZE. KEPT IN MEMORY")),
-  pick("video.filter_2d", N_("2D FILTER"), kFilter2d, 3, "off", FlagLive, Dep::Filter2d,
-       N_("SMOOTHS THE STEPS OF 2D ART: BACKGROUNDS, SPRITES, TEXT. LIGHT KEEPS CLOSER TO THE GAME'S PIXELS")),
+  pick("video.filter_2d", N_("FILTER"), kFilter2d, 7, "off", FlagLive, Dep::Filter2d,
+       N_("2D: SMOOTHS THE STEPS OF 2D ART. LCD, DS LITE, CRT: THE LOOK OF THAT SCREEN. DS LITE AND ROYALE ARE HEAVIER")),
   boolean("video.fps", N_("FPS COUNTER"), "false", FlagLive, Dep::None,
           N_("FRAMES PER SECOND IN THE CORNER OF THE SCREEN")),
   boolean("video.fullscreen", N_("FULLSCREEN"), "false", FlagDeferred, Dep::Windowed, nullptr),

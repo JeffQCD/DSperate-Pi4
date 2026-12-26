@@ -119,10 +119,13 @@ int main(int argc, char** argv) {
   const GpuPresent::View views[2] = {{0, {0, (oh - vh) / 2, vw, vh}, true, false}, {1, {vw, (oh - vh) / 2, vw, vh}, true, false}};
   const int top = (lh - 2 * vh) / 2;
   const GpuPresent::View tall[2] = {{0, {0, top, vw, vh}, true, false}, {1, {0, top + vh, vw, vh}, true, false}};
-  const GpuPresent::View placed[2] = {{0, {fl[2], fl[3], fl[4], fl[4] * 3 / 4}, true, false}, {1, {fl[5], fl[6], fl[7], fl[7] * 3 / 4}, true, false}};
+  // FB_ROWS=N: no more than N rows to a screen, as a screen filter's are drawn.
+  const int most = std::getenv("FB_ROWS") ? std::atoi(std::getenv("FB_ROWS")) : 0;
+  const auto rows = [most](int w) { return most ? std::min(most, w * 3 / 4) : w * 3 / 4; };
+  const GpuPresent::View placed[2] = {{0, {fl[2], fl[3], fl[4], rows(fl[4])}, true, false}, {1, {fl[5], fl[6], fl[7], rows(fl[7])}, true, false}};
   // FB_PARTS=1: only the screens of FB_LAYOUT go to the panel, each at its own place (Display::split_views).
   if (own && std::getenv("FB_PARTS") && std::atoi(std::getenv("FB_PARTS"))) {
-    const ScanoutOut::Part q[2] = {{fl[2], fl[3], fl[4], fl[4] * 3 / 4, 0, 0, fl[4], fl[4] * 3 / 4}, {fl[5], fl[6], fl[7], fl[7] * 3 / 4, 0, 0, fl[7], fl[7] * 3 / 4}};
+    const ScanoutOut::Part q[2] = {{fl[2], fl[3], fl[4], rows(fl[4]), 0, 0, fl[4], fl[4] * 3 / 4}, {fl[5], fl[6], fl[7], rows(fl[7]), 0, 0, fl[7], fl[7] * 3 / 4}};
     gp->set_parts(q, 2);
   }
   std::vector<double> ms;
@@ -131,7 +134,9 @@ int main(int argc, char** argv) {
   const auto t0 = clk::now();
   auto last = t0;
   for (int i = 0; i < frames; ++i) {
-    std::this_thread::sleep_until(t0 + std::chrono::nanoseconds(static_cast<long long>(i * 1e9 / 59.8261)));
+    // FB_FREE=1: as fast as it goes, which keeps the GPU at its full clock (at the DS's pace it may drop, and a frame's time grow).
+    static const bool pace = !std::getenv("FB_FREE");
+    if (pace) std::this_thread::sleep_until(t0 + std::chrono::nanoseconds(static_cast<long long>(i * 1e9 / 59.8261)));
     nds.gpu.set_split3d_present(true);
     nds.run_frame();
     nds.spu.drain();
