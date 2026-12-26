@@ -191,7 +191,8 @@ jobs:
   # Tag v* to publish. The notes are a stand-in (name, tag, changelog link)
   # meant to be edited on GitHub afterwards.
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # This fork's releases are packed by tools/pi4/package.sh; six archives of the original's are not ours to make.
+    if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'beebono/DSperate'
     needs: [arm64, arm64-static, x86, x86-static, sanitizers, minimal, armv7, armv7-static]
     runs-on: ubuntu-24.04
     permissions:

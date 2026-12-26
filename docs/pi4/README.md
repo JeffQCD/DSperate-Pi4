@@ -1,4 +1,4 @@
-# The `pi4` branch in pictures
+# DSperate-Pi4 in pictures
 
 Before on the left, after on the right. All of them are crops of the 3D layer
 alone, dumped from the GPU raster at 3x on a Raspberry Pi 4

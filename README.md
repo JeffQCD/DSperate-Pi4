@@ -1,266 +1,210 @@
-# DSperate (Nintendo DS Emulator)
+# DSperate-Pi4
 
-AI DISCLAIMER: Agentic coding is used here. A lot. I am not smart enough to keep track
-of all of this with the wet electric meat lump that sits inside my skull.
+*[Português](README.pt-BR.md)*
 
-A Nintendo DS and DSi emulator that reimplements DraStic's JIT and NEON rendering
-techniques, with modern niceties from melonDS such as per-screen windows and
-local wireless.
-Built for and measured on ARM handhelds (the Anbernic RG DS, an RK3566 with
-four A55 cores); commercial games boot and play. Everything is verified against
-melonDS with frame dumps and instruction traces.
+A Nintendo DS emulator for the **Raspberry Pi 4**: 3D at three times the DS's
+resolution, textures redrawn at up to four times their size, and a picture sent
+straight to the screen (KMS).
 
-DSperate is a **clean-room** reimplementation of DraStic's *techniques*,
-documented by studying its freely-distributable debug-symbol build (approved
-for distribution by its developer, Exophase) and measuring it on real
-hardware. No DraStic code is in this tree. See [docs/techniques](docs/techniques).
+It is a fork of [DSperate](https://github.com/beebono/DSperate) by beebono,
+based on its **v4.6.0**. The emulator is theirs; what is here is what a Pi 4
+needs. Everything the original does is described in
+[README.upstream.md](README.upstream.md).
 
-## Previews
+> [!IMPORTANT]
+> Tested on one Pi 4, **overclocked**: `arm_freq=2100`, `v3d_freq=850`,
+> `core_freq=850`. At stock speed, start with the 3D at 2x and go up from there.
+> An overclock needs good cooling and is at your own risk.
 
-<img src="dsperate-menu.png">
+Like the original, this was written with a lot of AI help.
 
-<img src="dsperate-pip.png" width=49.99999%><img src="dsperate-pip2.png" width=49.99999%>
+## What is new
 
-## Features
+| | What it does | How to turn it off |
+|---|---|---|
+| **GPU 3D on the Pi 4** | The original's Vulkan 3D does not start on the Pi 4. Here it does, with a path made for its GPU | menu: `GPU 3D` · `gpu3d = false` |
+| **3D at up to 4x** | 3x holds 60 fps in the games measured | menu: `GPU 3D SCALE` · `gpu3d_scale = 1` |
+| **Textures at up to 4x** | Any game's, with nothing to prepare. Each is redrawn once and kept in memory | menu: `3D TEXTURES` · `gpu3d_textures = 1` |
+| **Scaling by the display controller** | The GPU draws a smaller picture and KMS stretches it to the TV | `DS_KMS_SCALE=0` |
+| **`SIDE` layout** | The main screen at full height, the other one small beside it, covering nothing | menu: `LAYOUT` · `layout = vertical` |
+| **Upright menu** | With the game turned for a console held sideways, the menu stays readable | `DS_UI_UPRIGHT=0` |
 
-### Core
+The keys go under `[video]` in `~/.config/dsperate/dsperate.ini`; the menu
+changes the same things with the game running. Names in capitals with an `=`
+are environment variables. To compare with the original's own GPU code:
+`DS_LEAN_V3D=0` (3D) and `DS_PRESENT_V3D=0` (final picture).
 
-- **Both CPUs, interpreted or recompiled.** ARM946E-S and ARM7TDMI
-  interpreters on every host; an ARM → AArch64 recompiler and an ARM → ARMv7
-  recompiler ([src/core/cpu/jit/README.md](src/core/cpu/jit/README.md)),
-  verified instruction by instruction against the interpreter.
-- **melonDS-grade cycle timing** with per-page cost tables and TCM windows,
-  plus an idle-loop detector that proves a poll loop side-effect-free and skips
-  to the next event.
-- **Event-bound CPU interleave** as DraStic does it: each CPU runs to the
-  next scheduled event.
-- **Full system.** DMA with burst timing, timers, IPC, SPI (touchscreen,
-  firmware flash, power management, microphone), RTC, divider/sqrt, and Wi-Fi
-  with real frames (see *Local wireless and internet* below).
-- **Fastmem.** The recompilers reach guest RAM through host-mapped views on
-  AArch64 and ARMv7, DS and DSi alike.
-- **Retail cartridges.** KEY1/KEY2 protocol, direct boot, per-title save-chip
-  database (EEPROM and FLASH variants), and IR-cart pass-through for the
-  Pokémon titles that need it.
-- **Slot 2.** A GBA game for the DS games that read one (Pal Park, unlocks),
-  including a Boktai cartridge's solar sensor at a light level you set; the
-  Rumble Pak; and the Guitar Grip that Guitar Hero: On Tour and Band Hero need.
-- **Zipped ROMs.** `.zip` files holding an `.nds` load directly (detected by
-  magic, not extension), with an on-disk unpack cache. No zip64, 7z or rar.
-- **2D.** Both engines complete: every BG mode, sprites, windows, mosaic,
-  blending, extended palettes, display capture, display FIFO, master
-  brightness. Rendered lazily in one batch per frame from a write journal,
-  engine B on a worker thread, with NEON line kernels.
-- **3D.** Full geometry engine (timed command FIFO, matrix stacks, lighting,
-  clipping, tests) and a software rasteriser (textures, toon/highlight,
-  shadows, fog, edge marking, anti-aliasing) that matches melonDS pixel for
-  pixel. Runs asynchronously on three worker threads with a decoded-texture
-  cache and a skip for resubmitted frames.
-- **GPU 3D** (`video.gpu3d`, `--gpu3d`, the GPU 3D menu row, off by default):
-  the same polygon lists drawn by Vulkan instead (OpenGL ES 3.1 on a device
-  without Vulkan), at the DS's resolution, with the DS's depth, stencil, shadow
-  and translucency rules on the hardware pipeline, and the finished layer read
-  back for the 2D compositor. The frame may be one behind under load (never on
-  a frame the game captures). Colours and texture coordinates are interpolated
-  in float, so a texel step can land a pixel early or late against the
-  hardware. Compiled Vulkan pipelines are cached on disk, so later starts and
-  AA switches are quick. The software rasteriser stays the exact reference and
-  the fallback: what the GPU draws may differ from it within reason, never in
-  what is on screen. With the Vulkan raster and the Vulkan present,
-  `video.gpu3d_scale` (`--gpu3d-scale`, the GPU 3D SCALE menu row) draws the 3D
-  at up to two or four times the DS's resolution (no finer than the largest
-  view shows): the 2D layers stay at the DS's and
-  the present merges them with the finer 3D image, also where the game shows
-  a captured 3D frame again; the game itself reads a 1x copy.
-- **Sound.** All sixteen SPU channels (PCM8/16, ADPCM, PSG, noise) and capture
-  units, mixed at the console's real 32728.5 Hz. The frontend paces from its own
-  frame limiter at the console's rate, not from the audio queue, and keeps the
-  host's CPU governor and real-time throttling from stealing frames.
-- **No dumps required.** Without BIOS/firmware files, a built-in FreeBIOS and a
-  generated firmware run games by direct boot. Real dumps (`bios9.bin`,
-  `bios7.bin`, `firmware.bin`, never provided here) unlock the firmware menu and
-  exact timing.
+### Textures at 4x
 
-### Nintendo DSi
+Off on the left, 4x on the right. Bushes, path and signs lose their steps:
 
-- **DSiWare without a NAND.** A `.nds` or `.cia` DSiWare title runs with only the
-  BIOS dumps (all four: DS and DSi): DSperate synthesises the console, its
-  settings, the NAND and a system font of its own, and hands the title over the
-  way the DSi Menu would.
-- **A real NAND.** With `--dsi-mode` and your own `nand.bin`, the console boots
-  to the DSi Menu. The NAND is read-only; writes live in memory and persist
-  beside it. A named title is installed into the session, and installed titles
-  can be started directly through NAND title shortcuts.
-- **DSi hardware.** SD card slot backed by a host folder (synced back, deletions
-  included), microphone, DSi Wi-Fi, PictoChat, and Download Play from the Menu.
-  The cameras see a still: a picture from `paths.dsi_photos` picked under DS
-  OPTIONS in the menu, or colour bars. There is no live camera.
-- **Save states, the recompiler, idle skip and fastmem** all work in DSi sessions.
-- **DSi-enhanced game cards** run as the DS games they also are. With
-  `emu.dsi_enhanced` (DSI ENHANCED GAMES in the menu, best set per game) and the
-  DSi BIOS pair they run as a DSi, booted straight from the card. Heavier: the
-  DSi's CPU is twice as fast.
-- **The DSP.** The three programs Nintendo's SDK gave games (AAC, G711,
-  graphics) run as melonDS's high-level rewrites, with AAC decoded by FAAD2. Any
-  other DSP program runs on teakra, exactly and far slower than real time on a
-  handheld (the frontend says so). The DSi Sound app starts and reaches its menu;
-  its two modes do not load yet.
+![New Super Mario Bros., the map, without and with 4x textures](docs/pi4/textures-off-4x-nsmb.png)
 
-### Local wireless and internet
+It smooths outlines, it does not invent detail: grass or fur that is mostly
+noise hardly changes. Only the **3D** is redrawn. What a game draws with the
+DS's 2D (text, menus, many backgrounds) stays as it was.
 
-- **Local wireless over the LAN**, speaking melonDS's protocol so either end can
-  be melonDS: `--lan-host`, `--lan-join`, or `--netplay` to join whoever is on
-  the LAN or host otherwise. Multiplayer and Download Play work, across devices.
-- **Internet** through the emulated access point over a user-mode TCP/IP stack
-  (vendored libslirp; no privileges). Wiimmfi connects, and WiiLink
-  (`--dns wiilink`, or DNS in the menu) is there as a second revival.
-- **NETWORK FEATURES** in the pause menu turns a session on or off mid-run. While
-  one is live, the speed knobs, fast forward, frameskip and save states are off,
-  so both consoles stay on the same clock.
+### Thin polygons at high resolution
 
-### Playing
+The DS draws a polygon thinner than a pixel as a line. Above 1x that broke
+faces made of many such polygons. Before and after:
 
-- **Save states.** Ten slots plus a hidden auto slot that can be written on
-  quit and resumed on the next launch. Exact round trip, includes the screen
-  layout and achievement progress, refuses to load across a different BIOS.
-  DSi states carry the NAND and SD card changes too.
-- **Battery saves** written shortly after the game stops writing and again on
-  pause, lid close and exit (SIGTERM included).
-- **Pause menu** drawn over the game and driven with the DS buttons: save/load,
-  slot list, cheats, options pages (emulation, visual effects, layout,
-  controls, DS settings), achievements, resume and quit.
-- **Action Replay cheats** from a `usrcheat.dat` database, matched by game
-  code and header checksum, toggled per game from the pause menu.
-- **Analog controls** for about 70 games through shocoman's Circle Pad
-  patches, built in: enable the game's `CPAD` code under Options > Analog and
-  the sticks steer (and, with two, the camera and ZL/ZR). A
-  `usrcheat-analog.dat` of your own extends the built-in set game by game. See
-  [docs/techniques/07](docs/techniques/07-3ds-circle-pad-cheats.md).
-- **RetroAchievements** (Casual mode only, no Hardcore) via rcheevos: sign in
-  with a username or a token the CFW already holds, unlock toasts, an
-  achievements list and account page in the pause menu, encore mode, and an
-  optional screenshot on unlock. DS games and DSiWare, however they are
-  started. Uses the system's libcurl at runtime.
-- **Firmware boot.** With no ROM the console boots its own DS menu with the
-  clock set from the host. Settings changed inside it are kept in a sidecar
-  file so the dump is never written to. A built-in loader cart in the slot
-  raises a game picker from `[paths] games`; the chosen game is direct-booted.
-- **Fast forward** (held or toggled, optionally capped) and **frameskip**
-  (adaptive or fixed) that skips only drawing, so the game runs as usual. By
-  default frames the game display-captures are skipped too, so a
-  capture-driven effect can lag a frame (`emu.frameskip_capture = false` for
-  exactness). Skipping runs in whole display periods for games that alternate
-  screens.
-- **Input recording and replay.** A played session becomes a deterministic,
-  reproducible benchmark; [scenes/](scenes/) holds the ones used in the docs.
-- **Microphone and lid.** Real ALSA capture (DC-blocked and noise-gated) or a
-  held-key fake mic; a real hinge switch, host suspend, or a hotkey drives the
-  lid.
-- **Controls.** Keyboard and controller remapping, controller hotkeys as
-  `mod+button` chords, a stick as the d-pad or face buttons, a stick-driven
-  stylus crosshair, per-axis analog remapping for pads whose sticks SDL reports
-  rotated or mirrored, and touch or mouse on the bottom screen. Pad buttons are
-  read by position (SDL's a/b/x/y as south/east/west/north), which the menu
-  shows as position pips; if a pip doesn't match the button pressed, the
-  controller's SDL mapping is wrong and should be fixed there
-  (`SDL_GAMECONTROLLERCONFIG`), not by rebinding.
-- **Config.** An INI in `~/.config/dsperate/` with every key commented, per-game
-  override files by ROM name or game code; [configs/default.ini](configs/default.ini)
-  is the full default file. A game's own settings always win over the global ones.
-  The menu's SAVE TO row picks where changes go, the layout hotkeys' included, and
-  CLEAR THIS GAME'S SETTINGS under it deletes the game's files.
+![Style Savvy, a face before and after](docs/pi4/narrow-polygons-style-savvy.png)
 
-### Display
+More pictures in [docs/pi4](docs/pi4/README.md).
 
-- **Layouts:** vertical, horizontal, single, picture-in-picture, and two
-  "dominant" modes where one screen takes the largest whole scale and the other
-  fills what is left. Hotkeys cycle layouts and swap screens, remembered per game.
-- **Scaling filters** applied per scanline straight into the presented buffer:
-  nearest, bilinear, LCD grid, box-filter seams (sharp, shimmer-free), and
-  chunky cells; optional integer scaling (letterbox or crop).
-- **3D anti-aliasing** (`video.aa`, `--aa`, the ANTI-ALIASING menu row): the
-  hardware's own edge blend on the software rasteriser (pixel-exact with
-  melonDS), and 4x MSAA on the Vulkan GPU raster, which also smooths the
-  creases and cut-out edges the DS leaves stepped (the OpenGL ES raster has
-  none).
-- **Colour correction** (`video.colour`, `--colour`, the COLOUR menu row):
-  `nds` gives the picture the original DS's colours (hunterk and Pokefan531's
-  nds-color, as ROCKNIX's `lcd1x-nds-color` shader has it), `nds_lite` the
-  DS Lite's brighter ones (after the minui DSperate pak's `ds_lite` tone). It
-  works at DS resolution on every route to the panel: with the Vulkan present
-  on the present thread as the frames are uploaded (free for the emulation),
-  elsewhere in the core's output stage. Screenshots keep the game's own colours.
-- **Screen gap** (`video.screen_gap`, `--screen-gap`): a distance in panel
-  pixels between the two screens of a stacked, side-by-side or dominant pair,
-  or `auto`, which pushes them to the panel's edges when the fit leaves room.
-- **Fastest path to the panel, chosen automatically:** the display engine's
-  hardware scaler on Allwinner handhelds (Miyoo A30), fbdev on the H700 boards,
-  zero-copy dmabuf under Wayland with direct scanout where allowed, our own page
-  flips under KMSDRM, and SDL's renderer only where nothing else applies.
-- **Scaling off the CPU** (`video.gpu_present`, on by default where it works):
-  the DS-resolution frames are scaled and laid out into the scanout buffer by
-  a Vulkan render pass, which also draws the LCD grid and a fading PiP inset.
-  Where that does not work, the scanline
-  scaler does the job on the CPU.
-- **Dual-window mode** for dual-panel handhelds: one fullscreen window per
-  display, one DS screen each.
-- **On-screen overlays:** FPS counter, state slot number, screenshot notice,
-  achievement toasts.
+## Speed
 
-## Building
+GPU time a frame, 3D at 3x on a 1080p output, `timing = exact`. A frame at
+60 fps has 16.7 ms.
 
-Requires CMake ≥ 3.16, Ninja, a C++17 compiler, and SDL2 for the playable
-frontend. The vendored third-party code is miniz's DEFLATE decompressor,
-rcheevos, ENet, libslirp, teakra (MIT), melonDS's DSP programs, FAAD2 (GPL-2.0-or-later;
-code from FAAD2 is copyright (c) Nero AG, www.nero.com) and stb_image (public domain / MIT; decodes the
-DSi cameras' still).
+| Scene | Before the Pi 4 path | Now |
+|---|---|---|
+| Nintendogs, three dogs | 31.1 ms | 10.9 ms |
+| Mario Kart DS, demo race | 22.1 ms | 7.9 ms |
+| New Super Mario Bros., map | not measured | 12.4 to 12.8 ms |
 
-    cmake --preset host && cmake --build --preset host && ctest --preset host
+Textures at 4x add up to about 0.5 ms. Measured off-screen on the overclocked
+Pi 4 above. A game that draws only 20 or 30 new pictures a second on a DS still
+does: Animal Crossing: Wild World runs at full speed and draws 20.
 
-Cross builds: `aarch64-cross` (needs `aarch64-linux-gnu-g++`) and
-`arm32-cross` (needs `arm-linux-gnueabihf-g++`); tests run under
-`qemu-*-static` when present. The recompiler and NEON kernels build only on
-AArch64 and ARMv7 hosts; elsewhere you get the interpreter and the portable
-renderer.
+## Install
 
-CMake switches: `DSPERATE_JIT`, `DSPERATE_NEON`, `DSPERATE_TESTS`,
-`DSPERATE_HEADLESS`, `DSPERATE_SDL`, `DSPERATE_WAYLAND`, `DSPERATE_CHEEVOS`,
-`DSPERATE_NET`, `DSPERATE_HARDEN`, `DSPERATE_TUNE` (extra `-mcpu`/`-mtune`
-flags, e.g. `-mcpu=cortex-a55`), and `DSPERATE_PGO=generate|use` (profiles for
-AArch64 and ARMv7 are committed under [pgo/](pgo/)).
+Needs a 64-bit Raspberry Pi OS based on **Debian 13** (Lite, or RetroPie on
+top of it).
 
-## Running
+```bash
+sudo apt install libsdl2-2.0-0 libvulkan1 mesa-vulkan-drivers
+```
 
-    dsperate [game.nds|game.zip|title.cia] [--bios9 F --bios7 F --firmware F] [options]
-    dsperate --dsi-mode --bios9i F --bios7i F [--dsi-nand nand.bin] [title] [options]
+RetroAchievements also needs `libcurl4t64`.
 
-`dsperate --help` lists every option; each has a key in the settings file and
-the command line overrides it. Default keys: arrows and `X`/`Z`/`S`/`A`/`Q`/`W`
-for the face and shoulder buttons, Enter/Right Shift for Start/Select, `P`
-pause menu, `Tab` fast forward, `F5`/`F7` save/load state, `F2`/`F3` change
-slot, `F4`/`F10` cycle layout, `F6` swap screens, `F9` screenshot, `L` lid,
-`M` fake microphone, `F` fullscreen, `Escape` quit.
+Download the archive from the
+[releases](https://github.com/JeffQCD/DSperate-Pi4/releases), then:
 
-`dsperate-headless` is the measurement harness: no window or audio, boots the
-firmware or a ROM with `--direct`, and offers instruction traces, frame and
-audio dumps, save-state checkpoints and cheats from the command line. It never
-writes a battery save back.
+```bash
+tar xf dsperate-pi4-v1.0.0-linux-aarch64.tar.gz
+cd dsperate-pi4-v1.0.0-linux-aarch64
+mkdir -p ~/.config/dsperate
+cp -n dsperate.ini ~/.config/dsperate/
+```
 
-## Diagnostics, tests and tools
+Run it from a console (not from inside a desktop):
 
-Environment variables (`DS_VERBOSE`, `DS_FRAME_STATS`, `DS_FPS`, `DS_PROFILE`,
-`DS_FRAME_HASH`, `DS_IO_CENSUS`, `DS_JIT_*` and others) are documented where
-they are read. `ctest` runs the unit tests in
-[tests/](tests/): interpreter, recompiler against interpreter, NEON kernels
-against portable references, page table, scheduler, I/O, SPU, 2D/3D pipelines
-and the texture cache. [tools/](tools/) holds the PGO refresh scripts, the shader and example-config
-generators, the release ABI-floor check, `mkdsin.py` for scripting an input
-replay, and `mkcart.py` for building a custom loader cart.
+```bash
+./dsperate-kms.sh "/path/to/game.nds"
+```
 
-## Licence
+Your user must be in the `video`, `render` and `input` groups. No BIOS files
+are needed. If something fails, the reason is in `/tmp/dsperate-<your uid>.log`.
 
-GPLv3 — see [LICENSE](LICENSE). melonDS (GPLv3) is used as reference and, with
-attribution, as a code source. FreeBIOS is under its own licence in
-[src/core/bios/LICENSE.freebios](src/core/bios/LICENSE.freebios). The built-in analog
-controls codes are shocoman's and not under the GPL; their provenance is in
-[src/core/cheat/analog_db/README.md](src/core/cheat/analog_db/README.md).
+### RetroPie
+
+Add to `/opt/retropie/configs/nds/emulators.cfg`, with your own path:
+
+```
+dsperate-kms = "/path/to/dsperate-kms.sh %ROM%"
+dsperate-kms-vertical = "/path/to/dsperate-kms.sh %ROM% vertical"
+default = "dsperate-kms"
+```
+
+`vertical` is for games played with the DS held sideways, such as Style Savvy.
+If the picture comes out upside down, put `DS_ROTATE=90` in front of the command.
+
+## Controls
+
+The modifier is the controller's Home button (`modifier` under `[padhotkeys]`
+changes it).
+
+| Buttons | What they do |
+|---|---|
+| Home + Start | menu |
+| Home + Select | next layout |
+| Home + X | previous layout |
+| Home + Y | swap which screen is the main one |
+| Home + Start + Select | quit |
+
+## If a game is slow or looks wrong
+
+1. Lower `GPU 3D SCALE` to 2.5 or 2.
+2. Set `3D TEXTURES` to `2X` or `OFF`.
+3. Keep `ANTI-ALIASING` off: at 2x and above it does not fit in a frame.
+4. Under `[emu]`, `timing = fast` is lighter on the CPU and less accurate.
+5. Set `GPU 3D` to `OFF`: the CPU draws the 3D, at the DS's resolution. If the
+   problem goes away, it is in this fork's code. Please say so in a report.
+
+The menu can save each of these for one game alone.
+
+## Build
+
+### What you need
+
+| Package (Debian 13) | What for | On the PC | On the Pi |
+|---|---|---|---|
+| `git` | the source, and the version it shows | yes | to build there |
+| `cmake` (3.16 or newer), `ninja-build` | the build | yes | to build there |
+| `pkg-config` | finds SDL2 | yes | to build there |
+| `g++-aarch64-linux-gnu` | compiler for the Pi, of the **same GCC version as the Pi's** (14.2) | yes | no |
+| `g++` | compiler | no | to build there |
+| `libsdl2-dev` | SDL2 headers and library | no | always |
+| `libvulkan-dev` | Vulkan headers | no | always |
+| `rsync` | copies the Pi's libraries to the PC | yes | to build on the PC |
+
+Everything else is in this repository. Without the Vulkan headers it still
+builds, but with no GPU 3D: check that the first lines say
+`Vulkan presenter and 3D raster enabled`. `glslang-tools` is needed only to
+change the shaders, which come compiled.
+
+### On a PC, for the Pi
+
+About a minute on an eight-core PC.
+
+On the Pi:
+
+```bash
+sudo apt install rsync libsdl2-dev libvulkan-dev
+```
+
+On the PC, the tools:
+
+```bash
+sudo apt install git cmake ninja-build pkg-config rsync g++-aarch64-linux-gnu
+```
+
+Then a copy of the Pi's libraries (about 2.5 GB) and the build:
+
+```bash
+rsync -a --relative pi@raspberrypi:/usr/include pi@raspberrypi:/usr/lib/aarch64-linux-gnu pi@raspberrypi:/usr/share/pkgconfig ~/pi-sysroot/
+git clone -b v1.0.0 https://github.com/JeffQCD/DSperate-Pi4
+cd DSperate-Pi4
+PI_SYSROOT=~/pi-sysroot tools/pi4/build.sh
+```
+
+The emulator is `build/pi4/src/frontend/sdl/dsperate`. A folder and a number of
+threads can follow: `tools/pi4/build.sh /tmp/build 10`.
+
+### On the Pi
+
+About ten minutes, and it gets hot.
+
+```bash
+sudo apt install git cmake ninja-build g++ pkg-config libsdl2-dev libvulkan-dev
+git clone -b v1.0.0 https://github.com/JeffQCD/DSperate-Pi4
+cd DSperate-Pi4
+cmake --preset host
+cmake --build --preset host --target dsperate
+```
+
+The emulator is `build/host/src/frontend/sdl/dsperate`. Put it beside
+`tools/pi4/dsperate-kms.sh` to use that script.
+
+## Licence and credits
+
+GPLv3, as the original: see [LICENSE](LICENSE) and the
+[original's notes](README.upstream.md#licence) on the parts with their own
+terms. [DSperate](https://github.com/beebono/DSperate) is by beebono and its
+contributors. The texture filter follows the idea of Hyllian's xBR.
+
+No games, BIOS files or saves are here or in the releases. The pictures are
+small excerpts that show what a change does; the games and their art belong to
+their owners. Not affiliated with Nintendo or Raspberry Pi.

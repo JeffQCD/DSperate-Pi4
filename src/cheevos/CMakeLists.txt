@@ -44,18 +44,11 @@ target_compile_definitions(dsperate_cheevos PRIVATE
 target_include_directories(dsperate_cheevos PRIVATE ${RC_DIR}/src/rapi)
 
 # User-Agent version DSperate reports (load-bearing, see cheevos_memory.h).
-# Taken from the latest git tag; the literal below is the fallback for a
-# tarball build or a checkout with no tags.
-set(DSPERATE_CHEEVOS_VERSION "" CACHE STRING "Version DSperate reports to RetroAchievements (default: latest git tag)")
+# In this fork: the DSperate release it is based on. Its own tags count from
+# v1.0.0 and would be taken for a DSperate that old. Move it with each merge.
+set(DSPERATE_CHEEVOS_VERSION "" CACHE STRING "Version DSperate reports to RetroAchievements (default: the DSperate release this is based on)")
 if(NOT DSPERATE_CHEEVOS_VERSION)
-  execute_process(COMMAND git -C ${CMAKE_SOURCE_DIR} describe --tags --abbrev=0
-                  OUTPUT_VARIABLE _ds_tag OUTPUT_STRIP_TRAILING_WHITESPACE
-                  ERROR_QUIET RESULT_VARIABLE _ds_tag_rc)
-  if(_ds_tag_rc EQUAL 0 AND _ds_tag MATCHES "^v?([0-9]+\\.[0-9]+(\\.[0-9]+)?)$")
-    set(DSPERATE_CHEEVOS_VERSION "${CMAKE_MATCH_1}")
-  else()
-    set(DSPERATE_CHEEVOS_VERSION "1.13.1")
-  endif()
+  set(DSPERATE_CHEEVOS_VERSION "4.6.0")
 endif()
 message(STATUS "DSperate: RetroAchievements client version ${DSPERATE_CHEEVOS_VERSION}")
 target_compile_definitions(dsperate_cheevos PRIVATE
