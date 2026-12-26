@@ -135,6 +135,33 @@ bool Config::flag(const std::string& key, bool def) const {
   return def;
 }
 
+bool Config::erase(const std::string& file, const std::string& key) {
+  std::string path = file;
+  if (char* real = ::realpath(file.c_str(), nullptr)) { path = real; std::free(real); }
+  std::string sec, name, text, err, line, in;
+  split_key(key, sec, name);
+  errno = 0;
+  std::ifstream f(path);
+  if (!f) { if (errno == ENOENT) return true; std::fprintf(stderr, "config: cannot read %s: %s; not rewriting it\n", path.c_str(), std::strerror(errno)); return false; }
+  bool found = false, holds = false;   // the key was there; anything but it and section names is
+  while (std::getline(f, line)) {
+    const std::string t = trim(line);
+    if (t.size() >= 2 && t.front() == '[' && t.back() == ']') in = trim(t.substr(1, t.size() - 2));
+    else if (!t.empty() && t[0] != '#' && t[0] != ';' && in == sec) {
+      const size_t eq = t.find('=');
+      if (eq != std::string::npos && trim(t.substr(0, eq)) == name) { found = true; continue; }
+      holds = true;
+    } else if (!t.empty()) holds = true;
+    text += line; text += '\n';
+  }
+  if (f.bad()) { std::fprintf(stderr, "config: cannot read all of %s; not rewriting it\n", path.c_str()); return false; }
+  f.close();
+  if (!found) return true;
+  if (!holds) return std::remove(file.c_str()) == 0 || errno == ENOENT;
+  if (!write_file_atomic(path, text.data(), text.size(), err)) { std::fprintf(stderr, "config: %s\n", err.c_str()); return false; }
+  return true;
+}
+
 bool Config::store(const std::string& file, const std::string& key, const std::string& value) {
   // Through a link to the file it names: the replacement must not take the link's place.
   std::string path = file;
@@ -383,6 +410,9 @@ R"(# DSperate settings. Command-line flags override this file. Two files next
                                 # edges followed, gradients smoothed. Each is made once, on a thread of
                                 # its own, and kept in memory; until then the game's own shows. The
                                 # Vulkan raster on Broadcom's V3D (Raspberry Pi 4) alone
+# filter_2d = off               # the 2D art's steps smoothed as the frame is shown, any game's: off | light (45 degree
+                                # edges) | strong (flatter slopes too). The 3D keeps its own picture. It stands in
+                                # for grid, seam and linear. Vulkan present on Broadcom's V3D (Raspberry Pi 4) alone
 # colour = off                  # colour correction: another screen's colours, on every route to the
                                 # panel. off | nds (the DS Phat, as ROCKNIX's lcd1x-nds-color) |
                                 # nds_lite (the DS Lite: brighter, a lighter channel bleed). With the
@@ -410,9 +440,6 @@ R"(# DSperate settings. Command-line flags override this file. Two files next
 # console_volume = 20           # the console's volume, 0-31 (a DSi's 32 steps, 1.25 dB apart; 0 is
                                 # silent), under OSperate's supervisor, where the handheld's volume
                                 # keys are the console's: on a DSi they press its own, on a DS they
-# filter_2d = off               # the 2D art's steps smoothed as the frame is shown, any game's: off | light (45 degree
-                                # edges) | strong (flatter slopes too). The 3D keeps its own picture. It stands in
-                                # for grid, seam and linear. Vulkan present on Broadcom's V3D (Raspberry Pi 4) alone
                                 # walk the same steps. Kept as the keys leave it
 # jack = auto                   # the headphone jack moves the sound between the ALSA PCMs "speaker" and
                                 # "headphones" (SDL's ALSA driver), reopening the device: auto under
@@ -563,7 +590,7 @@ R"(# DSperate settings. Command-line flags override this file. Two files next
                                 # consoles) runs as a DSi, booted straight from the card. Needs the
                                 # DSi BIOS pair, and costs frame time: the DSi's CPU is twice as fast.
                                 # false: it runs as the DS game it also is. Best set in a game's own
-                                # file (the menu's SAVE TO row). A DSi-only card always runs as a DSi
+                                # file (the menu: "only this game"). A DSi-only card always runs as a DSi
 # dsi_camera_image =            # a file name in [paths] dsi_photos: the still both DSi cameras see,
                                 # cut to 4:3 from its middle. Empty: colour bars. There is no live camera
 # dsi_hide_installed = false    # --dsi-mode: hide the NAND dump's own DSiWare from the DSi Menu for

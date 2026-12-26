@@ -310,7 +310,7 @@ private:
   // when it opened; afterwards it says how the eject went.
   enum class Card2 : u8 { None, Offer, Ejected, Busy, Failed };
   Card2 card2_ = Card2::None;
-  // The Options page's CLEAR THIS GAME'S SETTINGS row, under SAVE TO: A arms it, a second A deletes the game's
+  // The Options page's CLEAR THIS GAME'S SETTINGS row, under NEW CHANGES FOR: A arms it, a second A deletes the game's
   // files (SettingsHost::clear_game_settings); moving off the row disarms it and forgets how it went.
   enum class Clear : u8 { Idle, Armed, Done, Failed };
   Clear clear_ = Clear::Idle;

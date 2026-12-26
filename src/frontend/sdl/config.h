@@ -38,6 +38,8 @@ public:
 
   // Rewrites one `key = value` in `path`, adding the section/file if needed.
   static bool store(const std::string& path, const std::string& key, const std::string& value);
+  // Takes `key` out of `path`; the file goes too when it holds no other. True where it was not there.
+  static bool erase(const std::string& path, const std::string& key);
   static void write_default(const std::string& path, bool force = false);
 
 private:

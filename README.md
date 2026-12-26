@@ -25,8 +25,10 @@ Like the original, this was written with a lot of AI help.
 | **GPU 3D on the Pi 4** | The original's Vulkan 3D does not start on the Pi 4. Here it does, with a path made for its GPU | menu: `GPU 3D` · `gpu3d = false` |
 | **3D at up to 4x** | 3x holds 60 fps in the games measured | menu: `GPU 3D SCALE` · `gpu3d_scale = 1` |
 | **Textures at up to 4x** | Any game's, with nothing to prepare. Each is redrawn once and kept in memory | menu: `3D TEXTURES` · `gpu3d_textures = 1` |
+| **2D filter** | Smooths the steps of what is not 3D: text, backgrounds, characters. Live, in any game | menu: `2D FILTER` · `filter_2d = off` |
 | **Scaling by the display controller** | The GPU draws a smaller picture and KMS stretches it to the TV | `DS_KMS_SCALE=0` |
 | **`SIDE` layout** | The main screen at full height, the other one small beside it, covering nothing | menu: `LAYOUT` · `layout = vertical` |
+| **Per-game settings in sight** | The menu says whether each setting is for all games or only this one, and the top face button moves it | |
 | **Upright menu** | With the game turned for a console held sideways, the menu stays readable | `DS_UI_UPRIGHT=0` |
 
 The keys go under `[video]` in `~/.config/dsperate/dsperate.ini`; the menu
@@ -41,8 +43,26 @@ Off on the left, 4x on the right. Bushes, path and signs lose their steps:
 ![New Super Mario Bros., the map, without and with 4x textures](docs/pi4/textures-off-4x-nsmb.png)
 
 It smooths outlines, it does not invent detail: grass or fur that is mostly
-noise hardly changes. Only the **3D** is redrawn. What a game draws with the
-DS's 2D (text, menus, many backgrounds) stays as it was.
+noise hardly changes. Only the **3D** is redrawn here; the rest is the 2D
+filter's.
+
+### 2D filter
+
+Off on the left, `STRONG` on the right. `LIGHT` takes the 45 degree edges
+alone, at the same cost:
+
+![Sonic Rush and Phantom Hourglass, without and with the 2D filter](docs/pi4/filter-2d.png)
+
+It takes 1 to 3.5 ms of GPU time a frame. Dithered art, such as the grass of
+Kirby: Squeak Squad, turns into small strokes: `OFF` is better there.
+
+### This game or all of them
+
+The foot of each menu page says `ALL GAMES` or `ONLY THIS GAME`, and a `*`
+marks the settings this game has to itself. The top face button (X on the
+keyboard's DS keys) moves a setting from one to the other. A setting with a `*`
+is always changed for the game alone; the others change for all games, or for
+this one with `NEW CHANGES FOR < THIS GAME >` on the `OPTIONS` page.
 
 ### Thin polygons at high resolution
 
@@ -127,7 +147,7 @@ changes it).
 ## If a game is slow or looks wrong
 
 1. Lower `GPU 3D SCALE` to 2.5 or 2.
-2. Set `3D TEXTURES` to `2X` or `OFF`.
+2. Set `2D FILTER` to `OFF`, and `3D TEXTURES` to `2X` or `OFF`.
 3. Keep `ANTI-ALIASING` off: at 2x and above it does not fit in a frame.
 4. Under `[emu]`, `timing = fast` is lighter on the CPU and less accurate.
 5. Set `GPU 3D` to `OFF`: the CPU draws the 3D, at the DS's resolution. If the

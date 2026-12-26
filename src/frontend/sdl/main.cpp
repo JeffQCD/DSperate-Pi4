@@ -3737,17 +3737,72 @@ sdl_ready:
       apply(key, value);
       // The slot-2 prompt's answer is kept per game whatever SAVE PER GAME says;
       // the menu language is global whatever it says (it is set before a game's file is read).
-      const bool game_only = std::strcmp(key, "slot2.ask") == 0;
-      const bool global_only = std::strcmp(key, "ui.language") == 0 || std::strcmp(key, "emu.brightness") == 0;   // the console's, not a game's
-      const std::string& path = (per_game || game_only) && !global_only && !game_ini.empty() ? game_ini : global_ini;
-      if (!ds::sdl::Config::store(path, key, value))
-        std::fprintf(stderr, "settings: cannot write %s\n", path.c_str());
+      keep(key, value);
+    }
+
+    static bool game_only(const std::string& key) { return key == "slot2.ask"; }
+    static bool global_only(const std::string& key) { return key == "ui.language" || key == "emu.brightness"; }   // the console's, not a game's
+    // What this game's own files hold, read once a game and again after the menu has been closed.
+    mutable ds::sdl::Config own_cfg;
+    mutable std::string own_of;
+    ds::sdl::Config& own() const {
+      if (own_of != game_ini) {
+        own_cfg = ds::sdl::Config();
+        for (const std::string& p : game_files()) own_cfg.load(p);
+        own_of = game_ini;
+      }
+      return own_cfg;
+    }
+    // Where a change of `key` is kept: with the value it changes. A value of this game's own is changed there,
+    // whatever the menu's NEW CHANGES row says: kept for all games it would be hidden by it at the next launch.
+    void keep(const std::string& key, const std::string& value) {
+      const bool game = !game_ini.empty() && !global_only(key) && (per_game || game_only(key) || own().has(key));
+      const std::string& path = game ? game_ini : global_ini;
+      if (!ds::sdl::Config::store(path, key, value)) { std::fprintf(stderr, "settings: cannot write %s\n", path.c_str()); return; }
+      if (game) own().set(key, value);
+      VLOG("settings: %s = %s kept in %s\n", key.c_str(), value.c_str(), path.c_str());
+    }
+    static std::string file_key(const char* key) { Disp::Mode m; return cycle_key(key, m) ? "video.layout_cycle" : key; }
+    Scope scope(const char* row) const override {
+      const std::string key = file_key(row);
+      if (game_ini.empty() || global_only(key) || game_only(key) || (is_user_key(row) && user_in_firmware())) return Scope::None;
+      return own().has(key) ? Scope::Game : Scope::All;
+    }
+    void set_scope(const char* row, Scope to) override {
+      if (scope(row) == Scope::None || scope(row) == to) return;
+      const std::string key = file_key(row);
+      if (to == Scope::Game) {
+        const ds::sdl::Setting* s = ds::sdl::find_setting(row);
+        std::string v = key == "video.layout_cycle" ? layout_cycle_string(vs.layout_cycle) : get(row);
+        if (v.empty() && s && s->def) v = s->def;   // unset so far: the default it runs with
+        if (!ds::sdl::Config::store(game_ini, key, v)) { std::fprintf(stderr, "settings: cannot write %s\n", game_ini.c_str()); return; }
+        cfg.set(key, v); own().set(key, v);
+        return;
+      }
+      for (const std::string& p : game_files())
+        if (!ds::sdl::Config::erase(p, key)) { std::fprintf(stderr, "settings: cannot take %s out of %s\n", key.c_str(), p.c_str()); own_of.clear(); return; }
+      own().unset(key);
+      ds::sdl::Config global;
+      global.load(global_ini);
+      fall_back(key, global);
+    }
+    // `key` back to the value for all games, or the built-in default, applied as a menu change is.
+    void fall_back(const std::string& k, const ds::sdl::Config& global) {
+      if (cli && cli->has(k)) return;
+      if (global.has(k)) cfg.set(k, global.str(k)); else cfg.unset(k);
+      const ds::sdl::Setting* s = ds::sdl::find_setting(k.c_str());
+      const char* def = k == "video.layout_cycle" ? kDefaultLayoutCycle : s ? s->def : nullptr;
+      if (!cfg.has(k) && !def) return;   // no value to go back to here: the next launch reads it
+      const std::string v = cfg.str(k, def ? def : "");
+      if (k == "video.layout") pending_mode = v;
+      apply(k.c_str(), v);
     }
 
     bool reopen_wanted = false, layout_wanted = false, fullscreen_wanted = false;
     std::function<void()> relayout;
     std::function<void()> refullscreen;
     void commit() override {
+      own_of.clear();
       // Layout first: reopen carries the live layout across.
       if (layout_wanted) { layout_wanted = false; relayout(); }
       if (fullscreen_wanted) { fullscreen_wanted = false; refullscreen(); }
@@ -3785,16 +3840,10 @@ sdl_ready:
       if (!ok) return false;   // what runs stays as it is; the menu says the files are not all gone
       bool input_keys = false;
       for (const std::string& k : game.keys()) {
-        if (cli && cli->has(k)) continue;
-        if (global.has(k)) cfg.set(k, global.str(k)); else cfg.unset(k);
-        input_keys |= k.rfind("keys.", 0) == 0 || k.rfind("pad.", 0) == 0 || k.rfind("hotkeys.", 0) == 0 || k.rfind("padhotkeys.", 0) == 0;
-        const ds::sdl::Setting* s = ds::sdl::find_setting(k.c_str());
-        const char* def = k == "video.layout_cycle" ? kDefaultLayoutCycle : s ? s->def : nullptr;
-        if (!cfg.has(k) && !def) continue;   // no value to go back to here: the next launch reads it
-        const std::string v = cfg.str(k, def ? def : "");
-        if (k == "video.layout") pending_mode = v;
-        apply(k.c_str(), v);
+        input_keys |= !(cli && cli->has(k)) && (k.rfind("keys.", 0) == 0 || k.rfind("pad.", 0) == 0 || k.rfind("hotkeys.", 0) == 0 || k.rfind("padhotkeys.", 0) == 0);
+        fall_back(k, global);
       }
+      own_of.clear();
       if (input_keys) reconfigure_input();
       return ok;
     }
@@ -3924,34 +3973,31 @@ sdl_ready:
           value.compare(0, 4, "mod+") == 0)
         value = value.substr(4);
       cfg.set(key, value);
-      const std::string& path = per_game && !game_ini.empty() ? game_ini : global_ini;
-      if (!ds::sdl::Config::store(path, key, value))
-        std::fprintf(stderr, "settings: cannot write %s\n", path.c_str());
+      keep(key, value);
       // Re-read the lot: configure() resolves the modifier, chords, collisions.
       reconfigure_input();
     }
 
     void reset_bindings(bool pad) override {
       const int nb = ds::sdl::Input::button_count();
-      const std::string& path = per_game && !game_ini.empty() ? game_ini : global_ini;
       for (int i = 0; i < nb; ++i) {
         const std::string k = (pad ? "pad." : "keys.") + std::string(ds::sdl::Input::button_name(i));
         const char* v = pad ? ds::sdl::Input::pad_default(i) : ds::sdl::Input::key_default(i);
         cfg.set(k, v);
-        ds::sdl::Config::store(path, k, v);
+        keep(k, v);
       }
       for (int a = 0; a < ds::sdl::Input::action_count(); ++a)
         for (int slot = 0; slot < ds::sdl::Input::HOT_SLOTS; ++slot) {
           const std::string k = (pad ? "padhotkeys." : "hotkeys.") + std::string(ds::sdl::action_name(static_cast<ds::sdl::Action>(a))) + ds::sdl::Input::hot_suffix(slot);
           const char* v = slot ? "none" : pad ? ds::sdl::Input::pad_hot_default(a) : ds::sdl::Input::key_hot_default(a);
           cfg.set(k, v);
-          ds::sdl::Config::store(path, k, v);
+          keep(k, v);
         }
       for (int j = 0; j < extra_count(pad); ++j) {
         const char* k = extra_key(extra_at(pad, j), pad);
         const char* v = extra_default(k, pad, cfg);
         cfg.set(k, v);
-        ds::sdl::Config::store(path, k, v);
+        keep(k, v);
       }
       reconfigure_input();
     }
@@ -4118,6 +4164,8 @@ sdl_ready:
         return backlight_live ? "" : tr("ONLY WHEN DSPERATE RUNS THE BACKLIGHTS");
       case ds::sdl::Dep::SolarSensor:
         return nds.gba_cart() && nds.gba_cart()->solar_sensor() ? "" : tr("NO BOKTAI CARTRIDGE IN SLOT 2");
+      case ds::sdl::Dep::Filter2d:
+        return display.filter_2d_supported() ? "" : tr("ONLY ON THE RASPBERRY PI'S GPU, WITH THE VULKAN PRESENT");
       case ds::sdl::Dep::Gpu3dTextures:
         if (*nds.gpu3d.renderer().gpu_api() && !nds.gpu3d.renderer().texture_scale_supported()) return tr("ONLY ABOVE 1X, ON THE RASPBERRY PI'S GPU");
         [[fallthrough]];
@@ -4149,11 +4197,9 @@ sdl_ready:
   host.display2 = dual_window ? &display2 : nullptr;
   host.cli = &cli;
   host.reopen = [&] { reopen_display(); };
-  // The layout hotkeys keep what they changed where the menu's SAVE TO says, as a menu change would be.
+  // The layout hotkeys keep what they changed where the menu keeps that setting, as a menu change would be.
   auto store_hotkey_layout = [&](const char* key, const std::string& value) {
-    const std::string& path = host.save_per_game() ? session.game_ini : global_ini;
-    if (!ds::sdl::Config::store(path, key, value)) std::fprintf(stderr, "settings: cannot write %s\n", path.c_str());
-    else VLOG("settings: %s = %s kept in %s\n", key, value.c_str(), path.c_str());
+    host.keep(key, value);
   };
   // Whole layout re-read from the config in one go. Mode is the LAYOUT
   // row's pending choice if one was made, else the live one (a hotkey or
@@ -4164,8 +4210,6 @@ sdl_ready:
       VideoSetup want;
       if (!parse_video(cfg, want) || want.layout.primary == vs.layout.primary) return;
       vs.layout.primary = want.layout.primary;
-      case ds::sdl::Dep::Filter2d:
-        return display.filter_2d_supported() ? "" : tr("ONLY ON THE RASPBERRY PI'S GPU, WITH THE VULKAN PRESENT");
       display.set_only_screen(vs.layout.primary);
       display2.set_only_screen(1 - vs.layout.primary);
       menu_dirty = true;
@@ -4251,6 +4295,7 @@ sdl_ready:
       return;
     }
     if (is("video.gpu3d_textures")) { nds.gpu3d.renderer().set_texture_scale(static_cast<ds::u32>(std::max(1, std::atoi(v.c_str())))); return; }
+    if (is("video.filter_2d")) { display.set_filter_2d(filter_2d_of(v)); display2.set_filter_2d(filter_2d_of(v)); return; }
     if (is("video.gpu_present")) { host.reopen_wanted = true; return; }
     if (is("video.fps")) { fps_osd = on; if (on && !show_fps) { fps_mark = SDL_GetPerformanceCounter(); emu_ticks = draw_ticks = wait_ticks = 0; } return; }
     if (is("video.pip_touch_hold")) { pip_touch_hold = std::max(0, std::atoi(v.c_str())); return; }
@@ -4295,7 +4340,6 @@ sdl_ready:
   ds::sdl::Rect toast_last{};          // what the canvas has to take back out
   constexpr int TOAST_FRAMES = 240;    // four seconds: long enough to read two lines
   constexpr int TOAST_INFO_FRAMES = 150;
-    if (is("video.filter_2d")) { display.set_filter_2d(filter_2d_of(v)); display2.set_filter_2d(filter_2d_of(v)); return; }
   constexpr int TOAST_SHOT_FRAMES = 90;   // a screenshot's notice: a glance
   // DSi state loaded without an SD card. Twice a toast's time.
   auto sd_note_toast = [&] {

@@ -25,8 +25,10 @@ Assim como o original, foi escrito com muita ajuda de IA.
 | **3D pela GPU no Pi 4** | O 3D em Vulkan do original não abre no Pi 4. Aqui abre, com um caminho feito para a GPU dele | menu: `GPU 3D` · `gpu3d = false` |
 | **3D em até 4x** | Em 3x, os jogos medidos ficaram em 60 fps | menu: `GPU 3D SCALE` · `gpu3d_scale = 1` |
 | **Texturas em até 4x** | De qualquer jogo, sem preparar nada. Cada uma é ampliada uma vez e fica na memória | menu: `3D TEXTURES` · `gpu3d_textures = 1` |
+| **Filtro 2D** | Alisa o serrilhado do que não é 3D: textos, cenários, personagens. Em tempo real, em qualquer jogo | menu: `2D FILTER` · `filter_2d = off` |
 | **Ampliação pelo controlador de vídeo** | A GPU desenha uma imagem menor e o KMS estica até o tamanho da TV | `DS_KMS_SCALE=0` |
 | **Layout `SIDE`** | Tela principal na altura toda e a outra pequena ao lado, sem cobrir nada | menu: `LAYOUT` · `layout = vertical` |
+| **Ajuste por jogo à vista** | O menu diz se cada opção vale para todos os jogos ou só para este, e o botão de cima do controle troca | |
 | **Menu em pé** | Com o jogo girado, para quem segura o DS de lado, o menu continua legível | `DS_UI_UPRIGHT=0` |
 
 As chaves ficam em `[video]`, no arquivo `~/.config/dsperate/dsperate.ini`; o
@@ -42,8 +44,25 @@ serrilhado:
 ![New Super Mario Bros., o mapa, sem e com texturas em 4x](docs/pi4/textures-off-4x-nsmb.png)
 
 O filtro alisa contornos, não inventa detalhe: grama ou pelo, que são quase só
-ruído, mudam pouco. Só o **3D** é ampliado. O que o jogo desenha com a parte 2D
-do DS (textos, menus, muitos cenários) continua como era.
+ruído, mudam pouco. Só o **3D** é ampliado aqui; o resto é do filtro 2D.
+
+### Filtro 2D
+
+Desligado à esquerda, `STRONG` à direita. `LIGHT` mexe só nas bordas a 45
+graus; o custo é o mesmo:
+
+![Sonic Rush e Phantom Hourglass, sem e com o filtro 2D](docs/pi4/filter-2d.png)
+
+Custa de 1 a 3,5 ms de GPU por quadro. Desenhos pontilhados, como a grama de
+Kirby: Squeak Squad, viram risquinhos: nesses, prefira `OFF`.
+
+### Só este jogo ou todos
+
+No pé de cada página do menu está escrito `ALL GAMES` ou `ONLY THIS GAME`, e um
+`*` marca as opções que este jogo tem só para si. O botão de cima do controle
+(X no teclado do DS) troca uma opção de lado. Uma opção com `*` é sempre mudada
+só para o jogo; as outras valem para todos, ou só para ele com
+`NEW CHANGES FOR < THIS GAME >` na página `OPTIONS`.
 
 ### Polígonos finos em alta resolução
 
@@ -128,7 +147,7 @@ O modificador é o botão Home do controle (dá para trocar em `modifier`, na se
 ## Se um jogo ficar lento ou com defeito
 
 1. Baixe `GPU 3D SCALE` para 2.5 ou 2.
-2. Ponha `3D TEXTURES` em `2X` ou `OFF`.
+2. Ponha `2D FILTER` em `OFF`, e `3D TEXTURES` em `2X` ou `OFF`.
 3. Deixe `ANTI-ALIASING` desligado: em 2x ou mais, ele não cabe em um quadro.
 4. Em `[emu]`, `timing = fast` pesa menos na CPU e é menos preciso.
 5. Ponha `GPU 3D` em `OFF`: a CPU desenha o 3D, na resolução do DS. Se o defeito
