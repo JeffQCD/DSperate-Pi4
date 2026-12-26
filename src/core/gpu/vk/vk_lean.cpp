@@ -18,6 +18,7 @@ const u32* Lean::fine_for(const u32*) const { return nullptr; }
 GpuPoly* Lean::poly_buffer() { return nullptr; }
 GpuVert* Lean::vert_buffer() { return nullptr; }
 u32* Lean::texel_buffer(u32* cap) { if (cap) *cap = 0; return nullptr; }
+bool Lean::large_textures() const { return false; }
 Raster3D::Scissor* Lean::scissor_buffer(u32* capacity) { *capacity = 0; return nullptr; }
 void Lean::scissor_count(u32) {}
 GpuPost* Lean::post_buffer() { return nullptr; }
@@ -60,6 +61,7 @@ namespace {
 // draws at a time: a rebuilt one takes over after the old one's last frame.
 u32 W = 256, H = 192;
 constexpr u32 kTexelWords = 2u << 20;   // 8 MB of decoded texels
+constexpr u32 kTexelWordsLarge = 32u << 20;   // and with them kept at up to four times their size too (Impl::lite)
 // Stencil layout: bit 7 drawn, bit 6 shadow mask, bit 5 the last write was
 // translucent, bits 0-4 the pixel's polygon id as a per-frame code. The DS
 // rules that read the id are "equal translucent ids don't blend" and
@@ -256,6 +258,7 @@ struct Lean::Impl {
   //   (lean_v3d_final.frag). The draw stages are written for the GPU as well (lean_v3d.frag).
   // DS_LEAN_V3D=0: off, 1: on any device that qualifies (to compare on another one).
   bool lite = false;
+  u32 texel_words = kTexelWords;   // the arena's size
   VkRenderPass rp_lt[2][2] = {};   // [no id attachment][the fog flag and depth stored]; the id word stored where it is there
   VkPipeline pipe_dec_nofog = VK_NULL_HANDLE;
   // The crack fill (lean_msdec.frag): a pixel no polygon covered, or covered in part, between polygons that cover all
@@ -461,7 +464,8 @@ const u32* Lean::fine_for(const u32* o) const {
 }
 GpuPoly* Lean::poly_buffer() { return d_->host_polys.data(); }
 GpuVert* Lean::vert_buffer() { return d_->host_verts.data(); }
-u32* Lean::texel_buffer(u32* cap) { if (cap) *cap = kTexelWords; return static_cast<u32*>(d_->texels.ptr); }
+bool Lean::large_textures() const { return d_->lite && d_->scale2 > 2; }
+u32* Lean::texel_buffer(u32* cap) { if (cap) *cap = d_->texel_words; return static_cast<u32*>(d_->texels.ptr); }
 GpuPost* Lean::post_buffer() { return &d_->host_post; }
 Raster3D::Scissor* Lean::scissor_buffer(u32* capacity) { *capacity = Impl::kScissors; return d_->sc; }
 void Lean::scissor_count(u32 n) { d_->sc_n = std::min<u32>(n, Impl::kScissors); }
@@ -519,7 +523,8 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
   // Buffers.
   d.host_polys.resize(DS_MAX_POLYS);
   d.host_verts.resize(DS_MAX_VERTS);
-  d.texels = dev.alloc(sizeof(u32) * kTexelWords, Access::CpuWrite);
+  if (d.lite && d.scale2 > 2) d.texel_words = kTexelWordsLarge;
+  d.texels = dev.alloc(sizeof(u32) * d.texel_words, Access::CpuWrite);
   if (!d.texels) return fail("buffer allocation");
   for (u32 i = 0; i < Impl::kSlots; ++i) {
     d.polys[i] = dev.alloc(sizeof(GpuPoly) * DS_MAX_POLYS, Access::CpuWrite);
@@ -1291,7 +1296,7 @@ bool Lean::submit(u32 npoly, u32 nvert, u32 ntexels, const GpuFrame& fin) {
   Impl& d = *d_;
   const Api& a = *d.api;
   const DeviceInternal* vk = d.vk;
-  if (npoly > DS_MAX_POLYS || nvert > DS_MAX_VERTS || ntexels > kTexelWords) return false;
+  if (npoly > DS_MAX_POLYS || nvert > DS_MAX_VERTS || ntexels > d.texel_words) return false;
   // DS_LEAN_REUSE_STAT=1 (debug): per 600 submits, how many frames had the very inputs of the one before
   // (or of the one before that), and in the others how many polygons and how much of the screen changed:
   // what reusing a frame, or redrawing its changed part only, could save. Polygons are matched by list
@@ -1377,13 +1382,15 @@ bool Lean::submit(u32 npoly, u32 nvert, u32 ntexels, const GpuFrame& fin) {
   GpuPoly* gpw = d.host_polys.data();
   const GpuPoly* gp = gpw;
   // The frame's scale (Impl::flat1x): 1 where no polygon has a slope in depth or w, the raster's otherwise.
-  bool flat = d.flat1x;
+  bool up = false;   // (and none shows a texture kept larger: at 1x or half the scale it would be read a texel in two)
+  for (u32 k = 0; !up && k < npoly; ++k) up = (gp[k].flags & (DS_PF_TEX2X | DS_PF_TEX4X)) != 0;
+  bool flat = d.flat1x && !up;
   for (u32 k = 0; flat && k < npoly; ++k) {
     const GpuPoly& p = gp[k]; const GpuVert* v = d.host_verts.data() + p.first_vert;
     if (p.flags & (DS_PF_SHADOW | DS_PF_SHADOW_MASK)) flat = false;
     for (u32 n = 1; flat && n < p.nverts; ++n) if (v[n].z != v[0].z || v[n].w != v[0].w) flat = false;
   }
-  bool soft = d.flat1x && d.soft2x && !flat && npoly != 0;
+  bool soft = d.flat1x && d.soft2x && !flat && !up && npoly != 0;
   for (u32 k = 0; soft && k < npoly; ++k) {
     const GpuPoly& p = gp[k]; const GpuVert* v = d.host_verts.data() + p.first_vert;
     if (!(p.flags & DS_PF_TEXTURED)) continue;

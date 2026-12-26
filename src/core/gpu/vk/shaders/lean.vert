@@ -67,6 +67,9 @@ uint edge_dir(vec2 pa, vec2 pb, vec2 inside) {
   if (dot(n, inside - pa) < 0.0) n = -n;   // towards the triangle
   return abs(s.x) >= abs(s.y) ? (n.y < 0.0 ? 2u : 3u) : (n.x < 0.0 ? 0u : 1u);
 }
+#ifdef DS_V3D
+int up_shift(uint flags) { return (flags & DS_PF_TEX4X) != 0u ? 2 : (flags & DS_PF_TEX2X) != 0u ? 1 : 0; }
+#endif
 void poly_out(GpuPoly p) {
   uint pa = (p.attr >> 16) & 0x1Fu;
   uint fogbit = ((pc.f.dispcnt & 128u) != 0u && (p.attr & 0x8000u) != 0u) ? 1u : 0u;
@@ -79,6 +82,9 @@ void poly_out(GpuPoly p) {
   // (a sprite ending on s = width: a column of its atlas's first texels down its edge, Solatorobo's cockpit).
   hi = max(hi - 1, lo);
   v_pb = ivec4(mix(clamp(lo, ivec2(0), wh * 16 - 1), lo, rep), mix(clamp(hi, ivec2(0), wh * 16 - 1), hi, rep));
+#ifdef DS_V3D   // a texture kept larger than the game's: from here on in its own texels
+  wh <<= up_shift(p.flags);
+#endif
   v_wrap = ivec4(mix(ivec2(0xFFFF), mix(wh - 1, 2 * wh - 1, flp), rep), mix(ivec2(0xFFFFF), 2 * wh - 1, flp));
   v_tex = ivec4(int(p.tex_offset), wh.x, int(((p.attr >> 4) & 3u) | ((pa == 0u ? 31u : pa) << 2) | (fogbit << 7) | ((p.flags & DS_PF_TEXTURED) != 0u ? 256u : 0u)),
                int(((p.attr >> 24) & 0x3Fu) | (fogbit << 6) | 0x80u));
@@ -213,10 +219,11 @@ void main() {
   v_fogp = fk;
 #ifdef DS_V3D
   v_rgb = v_rgb * 0.125 + (1.0 + 1.0 / 64.0);
-  v_st = (v_st + 0.03125) * 0.0625;
+  const int up = up_shift(p.flags);
+  v_st = (v_st + 0.03125) * (0.0625 * float(1 << up));
   const bool tex = (p.flags & DS_PF_TEXTURED) != 0u;
   v_or = tex ? 0u : 0x1F7FFFu;
   v_fogb = float((v_tex.z >> 7) & 1);
-  if (tex) v_pb >>= 4; else { v_pb = ivec4(0); v_wrap = ivec4(0); v_tex.xy = ivec2(0); }   // the arena's first texel, read for nothing
+  if (tex) v_pb >>= 4 - up; else { v_pb = ivec4(0); v_wrap = ivec4(0); v_tex.xy = ivec2(0); }   // the arena's first texel, read for nothing
 #endif
 }

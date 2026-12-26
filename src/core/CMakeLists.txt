@@ -45,6 +45,7 @@ add_library(dsperate_core STATIC
   gpu/gpu3d.cpp
   gpu/render3d.cpp
   gpu/texcache.cpp
+  gpu/tex_upscale.cpp
   gpu/kernels_ref.cpp
   gpu/colour.cpp
   spu/spu.cpp

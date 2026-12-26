@@ -51,6 +51,10 @@ using uint = u32;
 // that does not fit (32 texels on 31 pixels) is dropped somewhere else (Pokemon White's trainer: the second row
 // of the hat, where the DS drops the last, empty one). At 1x the vertex stage draws it the DS's way.
 #define DS_PF_SPRITE      0x0400u
+// The texture at tex_offset is at twice, or four times, tex_w x tex_h (tex_upscale.h): the V3D path's vertex stage
+// alone knows it.
+#define DS_PF_TEX2X       0x0800u
+#define DS_PF_TEX4X       0x1000u
 
 // Shadow mask RUN INDEX, per polygon per scanline. The DS clears the stencil
 // per-scanline at the start of a mask run, but a tiled raster can't see that

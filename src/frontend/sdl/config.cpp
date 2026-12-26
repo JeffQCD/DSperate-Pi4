@@ -379,6 +379,10 @@ R"(# DSperate settings. Command-line flags override this file. Two files next
                                 # Vulkan raster with gpu_present; anywhere else the raster stays at 1x.
                                 # Where a view is smaller than the scale asked for, the raster draws
                                 # at the half step at or above the view's (a 640x480 view: 2.5)
+# gpu3d_textures = 1            # above 1x, the 3D's textures redrawn at up to 2 or 4 times their size, any game's:
+                                # edges followed, gradients smoothed. Each is made once, on a thread of
+                                # its own, and kept in memory; until then the game's own shows. The
+                                # Vulkan raster on Broadcom's V3D (Raspberry Pi 4) alone
 # colour = off                  # colour correction: another screen's colours, on every route to the
                                 # panel. off | nds (the DS Phat, as ROCKNIX's lcd1x-nds-color) |
                                 # nds_lite (the DS Lite: brighter, a lighter channel bleed). With the

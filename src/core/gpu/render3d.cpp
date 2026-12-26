@@ -3009,7 +3009,7 @@ void Renderer3D::render(const Gpu3D& gx) {
     // same decodes of its textures: that picture stands.
     bool same_tex = false;
     if (!gpu_stream_post(&same_tex)) { geom_refused_ = true; geom_drawn_ = false; return; }
-    if (same_tex && gx.render_identical() && geom_drawn_ && gpu_frame_ && aa_ == aa_rendered_) { prof::add(prof::C_R3D_FRAMES_KEPT, 1); tl::ev("J_kept", gpu_gen_ - gpu_gen_base_, nds_.frame_count); return; }
+    if (same_tex && !tex_stale() && gx.render_identical() && geom_drawn_ && gpu_frame_ && aa_ == aa_rendered_) { prof::add(prof::C_R3D_FRAMES_KEPT, 1); tl::ev("J_kept", gpu_gen_ - gpu_gen_base_, nds_.frame_count); return; }
     rendered_once_ = true; aa_rendered_ = aa_;
     {
       GpuJob* j = gpu_job_.get();
@@ -3036,7 +3036,7 @@ void Renderer3D::render(const Gpu3D& gx) {
       texcache_.lookup(*vm_, fmt, (p.texparam & 0xFFFF) << 3, 8u << ((p.texparam >> 20) & 7), 8u << ((p.texparam >> 23) & 7),
                        p.texpal, (p.texparam & (1 << 29)) ? 0 : 31);
     }
-    if (texcache_.decodes_this_frame() == 0) { prof::add(prof::C_R3D_FRAMES_KEPT, 1); return; }
+    if (texcache_.decodes_this_frame() == 0 && !(gpu_frame_ && tex_stale())) { prof::add(prof::C_R3D_FRAMES_KEPT, 1); return; }
   }
   rendered_once_ = true;
   aa_rendered_ = aa_;
@@ -3501,6 +3501,69 @@ static bool gpu_line_quad(vk::GpuPoly& o, vk::GpuVert* v) {
   return true;
 }
 
+// Textures larger than the game's (tex_upscale.h). A frame copies at most two megabytes of them into the arena: a new
+// place's arrive over a few frames, the game's own standing in until then.
+static constexpr u32 kTexCopyWords = 512u << 10;
+bool Renderer3D::tex_stale() const {
+  const u32 want = lean_ && lean_->large_textures() ? tex_level_wanted_.load(std::memory_order_relaxed) : 0;
+  if (want != tex_level_drawn_.load(std::memory_order_relaxed)) return true;
+  return want && tex_up_ && (tex_owed_.load(std::memory_order_relaxed) || tex_up_->made() != tex_made_seen_.load(std::memory_order_relaxed));
+}
+void Renderer3D::tex_begin() {
+  tex_level_ = lean_->large_textures() ? tex_level_wanted_.load(std::memory_order_relaxed) : 0;
+  tex_level_drawn_.store(tex_level_, std::memory_order_relaxed);
+  tex_owed_.store(false, std::memory_order_relaxed);
+  tex_budget_ = kTexCopyWords;
+  if (!tex_level_) return;
+  if (!tex_up_) { const char* e = std::getenv("DS_TEX_SYNC"); tex_up_ = std::make_unique<TexUpscaler>(e && std::atoi(e) != 0); }   // DS_TEX_SYNC=1: made and copied on the spot (comparisons)
+  if (tex_up_->sync()) tex_budget_ = ~0u;
+  tex_made_seen_.store(tex_up_->made(), std::memory_order_relaxed);
+}
+// The texture at 1 << `level` times its size, in the arena at *off; null: not yet, or not this one.
+const UpTexture* Renderer3D::tex_larger(GpuResident& res, const TextureCache::Ref& r, u32 level, u32 fmt, u32 w, u32 h, u32* arena, u32 cap, u32* off) {
+  if (w * h > TexUpscaler::MAX_TEXELS || w * h != r.words) return nullptr;
+  if (res.up_version != r.version) {   // new contents
+    res.up_version = r.version; res.up_key = 0;
+    for (GpuResident::Up& u : res.up) u = GpuResident::Up{};
+    if (tex_churn_.size() > 4096) tex_churn_.clear();   // ids the cache has long let go
+    const TexChurn& c = tex_churn_[r.id];
+    if (c.made <= 24 || c.made <= 2 * c.known) res.up_key = TexUpscaler::key(r.texels, w, h) | 1;   // else one the game draws into: always new, so left as it is
+  }
+  if (!res.up_key) return nullptr;
+  GpuResident::Up& u = res.up[level - 1];
+  if (!u.t && (!u.asked || u.made != tex_up_->made())) {
+    bool fresh = false;
+    u.made = tex_up_->made();
+    u.t = tex_up_->get(res.up_key, r.texels, w, h, level, fmt == 1 || fmt == 6, &fresh);
+    if (!u.asked) { TexChurn& c = tex_churn_[r.id]; ++(fresh ? c.made : c.known); u.asked = true; }
+  }
+  if (!u.t) return nullptr;
+  const u32 n = static_cast<u32>(u.t->texels.size());
+  if (u.off == ~0u) {
+    if (gpu_arena_top_ + n > cap) return nullptr;   // until the arena starts over
+    u.off = gpu_arena_top_; gpu_arena_top_ += n;
+  }
+  if (u.done < n) {   // (written behind the arena's flushed end from the second frame on: this memory is coherent wherever the raster takes them)
+    const u32 now = std::min(n - u.done, tex_budget_);
+    std::memcpy(arena + u.off + u.done, u.t->texels.data() + u.done, size_t{now} * sizeof(u32));
+    u.done += now; tex_budget_ -= now;
+    if (u.done < n) { tex_owed_.store(true, std::memory_order_relaxed); return nullptr; }
+  }
+  *off = u.off;
+  return u.t.get();
+}
+// How much finer than the game's a texture is seen on a polygon: the level whose texels are about the raster's pixels,
+// or larger. One farther off reads the game's own, which is to the finer ones what a mipmap is.
+static u32 gpu_texture_level(const vk::GpuPoly& o, const vk::GpuVert* v, u32 scale2, u32 most) {
+  s64 xy = 0, st = 0;
+  for (u32 n = 1; n + 1 < o.nverts; ++n) {
+    xy += std::abs(s64{v[n].fx - v[0].fx} * (v[n + 1].fy - v[0].fy) - s64{v[n].fy - v[0].fy} * (v[n + 1].fx - v[0].fx));
+    st += std::abs(s64{v[n].s - v[0].s} * (v[n + 1].t - v[0].t) - s64{v[n].t - v[0].t} * (v[n + 1].s - v[0].s));
+  }
+  xy *= scale2 * scale2; st *= 4;   // texels and pixels of the raster
+  return st * 4 < xy ? most : st < xy ? std::min(most, 1u) : 0;
+}
+
 bool Renderer3D::gpu_submit(const Gpu3D& gx, const Polygon* const* polys, u32 npoly) {
   using namespace ds::gpu::vk;
   const double t0 = g_gpu_trace.on ? now_ms() : 0;
@@ -3514,6 +3577,7 @@ bool Renderer3D::gpu_submit(const Gpu3D& gx, const Polygon* const* polys, u32 np
   u32 sc_cap = 0, nsc = 0; Raster3D::Scissor* const sc_buf = lean_->scissor_buffer(&sc_cap);
   lean_->scissor_count(0);
   const bool alpha_all_fail = rs_->alpha_ref >= 31;
+  tex_begin();
   static thread_local NarrowSurface surface;
   bool surface_built = false;
   for (u32 i = 0; i < npoly; ++i) {
@@ -3587,6 +3651,14 @@ bool Renderer3D::gpu_submit(const Gpu3D& gx, const Polygon* const* polys, u32 np
         gpu_arena_top_ += r.words;
       }
       o.tex_offset = res.off; o.tex_w = static_cast<u32>(sh.width); o.tex_h = static_cast<u32>(sh.height); o.flags |= DS_PF_TEXTURED;
+      if (u32 level = tex_level_ ? gpu_texture_level(o, gv + o.first_vert, lean_->scale2(), tex_level_) : 0; level) {
+        u32 off = 0;
+        const UpTexture* const up = tex_larger(res, r, level, fmt, o.tex_w, o.tex_h, tex, texcap, &off);
+        if (up) {
+          o.tex_offset = off; o.flags |= level > 1 ? DS_PF_TEX4X : DS_PF_TEX2X;
+          r.transparent = up->transparent; r.alpha_grid = up->alpha_grid; r.grid31 = up->grid31; r.grid_part = up->grid_part;   // where it cuts out and where it does not
+        }
+      }
       const bool may_alpha = (p.texparam & (1u << 29)) || fmt == 5 || fmt == 7 || fmt == 1 || fmt == 6;
       if (may_alpha && sc_buf) {   // drawn over what its texture has in it alone; nothing at all: not in the list
         s32 rect[4];
