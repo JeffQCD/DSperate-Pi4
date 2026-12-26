@@ -972,16 +972,17 @@ bool GpuPresent::present(ScanoutOut& out, const u32* const fb[2], const View* vi
   bool cover[2] = {false, false};         // per view: the seams of that filter by coverage in the merge itself (FEAT bit 15)
   bool vgrid[2] = {false, false};
   bool need_image = false;
-  // The 2D filter: a screen on a view of at least 1.5x its size is drawn first at 3x (its 3D layer's scale, if more),
-  // filtered, and the view takes that by the blended seams (half steps to the smaller views), as a merged one's.
+  // The 2D filter: a screen on a view larger than itself is drawn first at 3x (its 3D layer's scale, if more; 2x for a
+  // view under 1.5x, whose pixels the seams' two texels each way then still cover), filtered, and the view takes that
+  // by the blended seams, as a merged one's. On a view of the picture's own size those are its texels as they are.
   // Its picture's scale in half units, by screen; 0: not filtered.
   u32 smooth2[2] = {0, 0};
   const u32 level2d = d.v3d ? d.filter_2d.load(std::memory_order_relaxed) : 0u;
   for (int v = 0; level2d && v < std::min(nviews, 2); ++v) {
     const SDL_Rect& r = views[v].rect;
     const int scr = views[v].screen & 1;
-    if (!views[v].shown || views[v].plain || r.w < 384 || r.h < 288) continue;
-    const u32 s2 = std::clamp(merging[scr] ? merge->s[scr].scale2 : 0u, 6u, 8u);
+    if (!views[v].shown || views[v].plain || r.w <= 256 || r.h <= 192) continue;
+    const u32 s2 = merging[scr] ? std::clamp(merge->s[scr].scale2, 6u, 8u) : r.w < 384 || r.h < 288 ? 4u : 6u;
     if (d.ensure_pre(s2) && d.ensure_pre(Impl::kCorners) && d.filter_2d_pipeline(0)) smooth2[scr] = s2;
   }
   for (int v = 0; v < std::min(nviews, 2); ++v) {
@@ -1000,8 +1001,7 @@ bool GpuPresent::present(ScanoutOut& out, const u32* const fb[2], const View* vi
     // made in the merge itself (present.frag merge3d_cover): the 3D by the panel pixel, the 2D's seams by coverage.
     const int scr = views[v].screen & 1;
     if (smooth2[scr]) {
-      const int pw = 128 * static_cast<int>(smooth2[scr]), ph = 96 * static_cast<int>(smooth2[scr]);
-      vfilter[v] = kNearest; vgrid[v] = false; mfilt[v] = r.w % pw == 0 && r.h % ph == 0 ? kNearest : kSeamBlend;
+      vfilter[v] = kNearest; vgrid[v] = false; mfilt[v] = kSeamBlend;
       continue;
     }
     if (views[v].shown && r.w > 0 && r.h > 0 && merging[scr] && (filter & 3u) != kNearest && !views[v].plain) {
