@@ -41,6 +41,7 @@ Lean::Stats Lean::stats(bool) { return {}; }
 #include "core/gpu/vk/vk_shaders.h"
 #include "core/gpu/vk/lean_runs.h"
 
+#include <cmath>
 #include <algorithm>
 #include <atomic>
 #include <thread>
@@ -71,7 +72,7 @@ constexpr u32 S_DRAWN = 0x80, S_MASK = 0x40, S_T = 0x20, S_CODE = 0x1F;
 // Edge marking's word, a byte a field so a pass can write the depth alone: r the polygon id (bits 0-5), its fog bit (6)
 // and "a pixel of the polygon's edge" (7); g, b, a the DS depth >> 1, low byte first (lean.frag o_id, lean_mark.frag).
 constexpr VkFormat kIdFormat = VK_FORMAT_R8G8B8A8_UINT;
-enum Pipe : u32 { P_OPAQUE = 0, P_TRANS_A, P_TRANS_B, P_TRANS_A_DW, P_TRANS_B_DW, P_MASK, P_SHADOW, P_SHADOW_PREP, P_MASK_CLEAR, P_OPAQUE_EARLY, P_TRANS_OPQ, P_TRANS_ONE, P_TRANS_ONE_DW, P_TRANS_KEEP, P_TRANS_KEEP_DW, P_TRANS_ONE_ND, P_TRANS_ONE_DW_ND, P_SHADOW_ND, P_COUNT };   // KEEP: the one-pass stage keeping the pixels of alpha 31 (Impl::fold)
+enum Pipe : u32 { P_OPAQUE = 0, P_TRANS_A, P_TRANS_B, P_TRANS_A_DW, P_TRANS_B_DW, P_MASK, P_SHADOW, P_SHADOW_PREP, P_MASK_CLEAR, P_OPAQUE_EARLY, P_TRANS_OPQ, P_TRANS_ONE, P_TRANS_ONE_DW, P_TRANS_KEEP, P_TRANS_KEEP_DW, P_TRANS_ONE_ND, P_TRANS_ONE_DW_ND, P_SHADOW_ND, P_LITE_EARLY, P_LITE_TEST, P_LITE_DRAWN, P_COUNT };   // KEEP: the one-pass stage keeping the pixels of alpha 31 (Impl::fold)
 }
 
 struct Lean::Impl {
@@ -242,6 +243,21 @@ struct Lean::Impl {
   // input attachments, and with it in the render pass the G52 took 5.3 ms for a 2x frame with nothing drawn
   // (0.9 with the hardware's resolve); Spirit Tracks' 2x frame 8.2 -> 3.5 ms. The fog is then one depth's a pixel.
   bool mshw = false;
+  // Broadcom's V3D (Raspberry Pi 4), one sample, no ordered tile reads. Two things there cost a 3x frame most of its
+  // time, and this path leaves both out:
+  // - The driver turns the early depth test off for a draw that writes the stencil, so every opaque polygon behind
+  //   another was shaded (2.3 pixels shaded for 1.3 seen in Mario Kart DS). The opaque prefix is drawn without the
+  //   stencil (P_LITE_EARLY, P_LITE_TEST), and one triangle just in front of the rear plane then sets the drawn bit
+  //   wherever something nearer lies (P_LITE_DRAWN: no fragment stage), in the frames whose tail reads it. That
+  //   triangle writes the stencil code most opaque polygons have as well; those of another code follow with the stencil
+  //   as before, in the frames with shadows (nothing else reads an opaque pixel's code).
+  // - The resolve subpass and the crack fill are a full store and load of the frame each: here the draw pass stores
+  //   its colour (and in a frame that fogs, the fog flag and depth) and one pass makes the record of them
+  //   (lean_v3d_final.frag). The draw stages are written for the GPU as well (lean_v3d.frag).
+  // DS_LEAN_V3D=0: off, 1: on any device that qualifies (to compare on another one).
+  bool lite = false;
+  VkRenderPass rp_lt[2][2] = {};   // [no id attachment][the fog flag and depth stored]; the id word stored where it is there
+  VkPipeline pipe_dec_nofog = VK_NULL_HANDLE;
   // The crack fill (lean_msdec.frag): a pixel no polygon covered, or covered in part, between polygons that cover all
   // their neighbours (the DS's rounding leaves slivers between tiles whose sides nearly meet, Pokémon Platinum's
   // ground) takes its neighbours' alpha and colour, in the hardware-resolved frame's record pass, which samples its
@@ -359,6 +375,7 @@ struct Lean::Impl {
     for (auto* set : {&pipe_vf, &pipe_vf_nm}) for (auto& tn : *set) for (auto& wb : tn) for (auto& row : wb) for (auto& p : row) if (p) a.vkDestroyPipeline(vk->dev, p, nullptr);
     for (VkPipeline p : pipe_fog_nm) if (p) a.vkDestroyPipeline(vk->dev, p, nullptr);
     for (VkFramebuffer f : fb_nm) if (f) a.vkDestroyFramebuffer(vk->dev, f, nullptr);
+    if (lite) { rp = VK_NULL_HANDLE; rp_nm = VK_NULL_HANDLE; }   // rp_lt's
     if (rp_nm) a.vkDestroyRenderPass(vk->dev, rp_nm, nullptr);
     if (pipe_resolve) a.vkDestroyPipeline(vk->dev, pipe_resolve, nullptr);
     if (pipe_mark) a.vkDestroyPipeline(vk->dev, pipe_mark, nullptr);
@@ -376,6 +393,8 @@ struct Lean::Impl {
     for (VkFramebuffer f : fb_dec) if (f) a.vkDestroyFramebuffer(vk->dev, f, nullptr);
     if (rp_dec) a.vkDestroyRenderPass(vk->dev, rp_dec, nullptr);
     if (mshw) { rp = VK_NULL_HANDLE; rp_keep = VK_NULL_HANDLE; }   // rp_hw's
+    if (pipe_dec_nofog) a.vkDestroyPipeline(vk->dev, pipe_dec_nofog, nullptr);
+    for (auto& r2 : rp_lt) for (VkRenderPass r : r2) if (r) a.vkDestroyRenderPass(vk->dev, r, nullptr);
     for (auto& r2 : rp_hw) for (VkRenderPass r : r2) if (r) a.vkDestroyRenderPass(vk->dev, r, nullptr);
     if (pool_dec) a.vkDestroyDescriptorPool(vk->dev, pool_dec, nullptr);
     if (layout_dec) a.vkDestroyPipelineLayout(vk->dev, layout_dec, nullptr);
@@ -494,6 +513,7 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
   { const char* e = std::getenv("DS_LEAN_CRACK"); d.crack = !(e && std::atoi(e) == 0); }
   d.edge = edge_req && d.crack && !d.direct;   // the blend is in the crack fill's pass, after the resolve subpass
   d.mark = true;   // edge marking (Impl::mark)
+  { const char* e = std::getenv("DS_LEAN_V3D"); d.lite = !d.msaa && !d.fetch && !d.edge && (e ? std::atoi(e) != 0 : dev.limits().vendor_id == 0x14E4u); }
   { const char* e = std::getenv("DS_LEAN_FOG_TILES"); d.fog_tiles = !(e && std::atoi(e) == 0); }
 
   // Buffers.
@@ -521,7 +541,8 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
     VkShaderModuleCreateInfo ci{}; ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO; ci.codeSize = s.bytes; ci.pCode = s.code;
     return a.vkCreateShaderModule(vk->dev, &ci, nullptr, out) == VK_SUCCESS;
   };
-  if (!shader(shader_lean_vert(), &d.mod_vert) || !shader(shader_lean_frag(), &d.mod_frag) || !shader(shader_lean_frag_early(), &d.mod_frag_early) || !shader(shader_lean_frag_opq(), &d.mod_frag_opq) || !shader(shader_lean_frag_trans(), &d.mod_frag_trans) || !shader(d.msaa ? shader_lean_resolve() : shader_lean_resolve_1x(), &d.mod_res) || !shader(shader_tri_fs(), &d.mod_fs))
+  if (!shader(d.lite ? shader_v3d_vert() : shader_lean_vert(), &d.mod_vert) || !shader(d.lite ? shader_v3d_frag() : shader_lean_frag(), &d.mod_frag) || !shader(d.lite ? shader_v3d_frag_early() : shader_lean_frag_early(), &d.mod_frag_early) ||
+      !shader(d.lite ? shader_v3d_frag_opq() : shader_lean_frag_opq(), &d.mod_frag_opq) || !shader(d.lite ? shader_v3d_frag_trans() : shader_lean_frag_trans(), &d.mod_frag_trans) || !shader(d.msaa ? shader_lean_resolve() : shader_lean_resolve_1x(), &d.mod_res) || !shader(shader_tri_fs(), &d.mod_fs))
     return fail("lean shaders rejected by the driver");
   { const char* e = std::getenv("DS_LEAN_NULLFRAG"); d.null_frag = e ? std::atoi(e) != 0 : dev.limits().vendor_id == 0x1010u; }
   if (d.null_frag && !shader(shader_lean_null(), &d.mod_null)) return fail("lean shaders rejected by the driver");
@@ -604,8 +625,12 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
     const bool d32 = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) && !(std::getenv("DS_LEAN_D24") && std::atoi(std::getenv("DS_LEAN_D24")) != 0);
     d.ds_format = d32 ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D24_UNORM_S8_UINT;
   }
-  const VkImageUsageFlags transient = VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
-  if (!make_image(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | transient, VK_IMAGE_ASPECT_COLOR_BIT, d.col_ms, samples)) return fail("MSAA colour attachment");
+  const VkImageUsageFlags transient = d.lite ? VK_IMAGE_USAGE_SAMPLED_BIT : VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;   // lite: stored, and read by the record's pass
+  if (!make_image(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | transient, VK_IMAGE_ASPECT_COLOR_BIT, d.col_ms, samples, d.lite ? VkImageCreateFlags{VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT} : 0u)) return fail("MSAA colour attachment");
+  if (d.lite) {   // its four bytes as a word, for the record's pass (pren: the direct output's, never with this path)
+    VkImageViewCreateInfo vi{}; vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO; vi.image = d.col_ms.img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = VK_FORMAT_R32_UINT; vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (a.vkCreateImageView(vk->dev, &vi, nullptr, &d.pren) != VK_SUCCESS) return fail("colour word view");
+  }
   if (!make_image(d.ds_format, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | transient, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, d.ds_ms, samples)) return fail("MSAA depth/stencil attachment");
   {
     VkImageViewCreateInfo vi{}; vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO; vi.image = d.ds_ms.img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = d.ds_format; vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
@@ -624,7 +649,7 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
     vi.format = VK_FORMAT_R8G8B8A8_UNORM;
     if (a.vkCreateImageView(vk->dev, &vi, nullptr, &d.resn[i]) != VK_SUCCESS) return fail("record normalised view");
   }
-  if (d.crack && !d.mshw) {   // the frame before the crack fill: a record image more, the draw's in place of the slot's
+  if (d.crack && !d.mshw && !d.lite) {   // the frame before the crack fill: a record image more, the draw's in place of the slot's
     if (!make_image(VK_FORMAT_R32_UINT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | (d.direct ? VkImageUsageFlags{VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT} : 0u), VK_IMAGE_ASPECT_COLOR_BIT, d.pre, VK_SAMPLE_COUNT_1_BIT,
                     VkImageCreateFlags{VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT})) return fail("crack fill image");
     VkImageViewCreateInfo vi{}; vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO; vi.image = d.pre.img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = VK_FORMAT_R8G8B8A8_UNORM; vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -916,14 +941,35 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
         if (a.vkCreateRenderPass2KHR(vk->dev, &r2, nullptr, &d.rp_hw[keep][fog]) != VK_SUCCESS) return fail("render pass (hardware resolve)");
       }
       d.rp = d.rp_hw[0][0]; d.rp_keep = d.rp_hw[1][0];
+    } else if (d.lite) {
+      // One subpass: 0 colour, 1 depth/stencil, 2 the fog flag, 3 the id word.
+      for (u32 nm = 0; nm < 2; ++nm) for (u32 fog = 0; fog < 2; ++fog) {
+        VkAttachmentDescription t[4] = {at[0], at[1], at[3], at[4]};
+        t[0].storeOp = t[3].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        t[1].storeOp = t[2].storeOp = fog ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        const VkAttachmentReference cr[3] = {{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}, {2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}, {3, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
+        VkSubpassDescription s1{}; s1.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS; s1.colorAttachmentCount = nm ? 2 : 3; s1.pColorAttachments = cr; s1.pDepthStencilAttachment = &ds0;
+        VkSubpassDependency dd[2]{};   // after the frame before's record pass read these images; before this one's does
+        dd[0].srcSubpass = VK_SUBPASS_EXTERNAL; dd[0].dstSubpass = 0;
+        dd[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        dd[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        dd[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        dd[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        dd[1].srcSubpass = 0; dd[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        dd[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT; dd[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        dd[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT; dd[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        VkRenderPassCreateInfo ri{}; ri.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO; ri.attachmentCount = nm ? 3 : 4; ri.pAttachments = t; ri.subpassCount = 1; ri.pSubpasses = &s1; ri.dependencyCount = 2; ri.pDependencies = dd;
+        if (a.vkCreateRenderPass(vk->dev, &ri, nullptr, &d.rp_lt[nm][fog]) != VK_SUCCESS) return fail("render pass (V3D)");
+      }
+      d.rp = d.rp_lt[0][0]; d.rp_nm = d.rp_lt[1][0];
     } else
     if (a.vkCreateRenderPass(vk->dev, &rpi, nullptr, &d.rp) != VK_SUCCESS) return fail("render pass");
-    d.split = d.direct && d.mark && !d.msaa;
-    if (d.split) {
+    d.split = d.lite || (d.direct && d.mark && !d.msaa);
+    if (d.split && !d.lite) {
       VkRenderPassCreateInfo r2 = rpi; VkSubpassDescription s2 = sp[0]; s2.colorAttachmentCount = 2; r2.attachmentCount = 4; r2.pSubpasses = &s2;
       if (a.vkCreateRenderPass(vk->dev, &r2, nullptr, &d.rp_nm) != VK_SUCCESS) return fail("render pass (no id attachment)");
     }
-    if (d.mark && !d.mshw) {   // the same pass keeping the id word for the marking pass (compatible: only the store differs)
+    if (d.mark && !d.mshw && !d.lite) {   // the same pass keeping the id word for the marking pass (compatible: only the store differs)
       at[mark_at].storeOp = VK_ATTACHMENT_STORE_OP_STORE; rpi.dependencyCount = 3;
       if (a.vkCreateRenderPass(vk->dev, &rpi, nullptr, &d.rp_keep) != VK_SUCCESS) return fail("render pass (edge marking)");
     }
@@ -932,13 +978,15 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
       VkFramebufferCreateInfo fbi{}; fbi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO; fbi.renderPass = d.rp; fbi.attachmentCount = mark_ms ? 6 : d.mark ? 5 : 4; fbi.pAttachments = views; fbi.width = W; fbi.height = H; fbi.layers = 1;
       const VkImageView views_hw[8] = {d.col_ms.view, d.ds_ms.view, d.msr.view, d.fog_ms.view, d.idm_ms.view, d.idm.view, d.fogr.view, d.dsr.view};
       if (d.mshw) { fbi.attachmentCount = 8; fbi.pAttachments = views_hw; }
+      const VkImageView views_lt[4] = {d.col_ms.view, d.ds_ms.view, d.fog_ms.view, d.idm.view};
+      if (d.lite) { fbi.attachmentCount = 4; fbi.pAttachments = views_lt; }
       if (a.vkCreateFramebuffer(vk->dev, &fbi, nullptr, &d.fb[i]) != VK_SUCCESS) return fail("framebuffer");
-      if (d.split) { fbi.renderPass = d.rp_nm; fbi.attachmentCount = 4; if (a.vkCreateFramebuffer(vk->dev, &fbi, nullptr, &d.fb_nm[i]) != VK_SUCCESS) return fail("framebuffer (no id attachment)"); }
+      if (d.split) { fbi.renderPass = d.rp_nm; fbi.attachmentCount = d.lite ? 3 : 4; if (a.vkCreateFramebuffer(vk->dev, &fbi, nullptr, &d.fb_nm[i]) != VK_SUCCESS) return fail("framebuffer (no id attachment)"); }
     }
-    if (d.mshw || d.pre.img) {
+    if (d.mshw || d.lite || d.pre.img) {
       // The pass that writes the record from the resolved images (lean_msdec.frag): each slot's record its one attachment.
       // And from the frame before the crack fill (lean_crack.frag; binding 0 alone).
-      if (!shader(d.mshw ? shader_lean_msdec() : shader_lean_crack(), &d.mod_dec)) return fail("resolve decode shader");
+      if (!shader(d.mshw ? shader_lean_msdec() : d.lite ? shader_v3d_final() : shader_lean_crack(), &d.mod_dec)) return fail("resolve decode shader");
       VkAttachmentDescription t{}; t.format = VK_FORMAT_R32_UINT; t.samples = VK_SAMPLE_COUNT_1_BIT; t.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; t.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
       t.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; t.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; t.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; t.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
       const VkAttachmentReference ar{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
@@ -970,19 +1018,20 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
         if (a.vkCreateFramebuffer(vk->dev, &fbi, nullptr, &d.fb_dec[i]) != VK_SUCCESS) return fail("resolve decode framebuffer");
         VkDescriptorSetAllocateInfo dsa{}; dsa.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO; dsa.descriptorPool = d.pool_dec; dsa.descriptorSetCount = 1; dsa.pSetLayouts = &d.dsl_dec;
         if (a.vkAllocateDescriptorSets(vk->dev, &dsa, &d.set_dec[i]) != VK_SUCCESS) return fail("resolve decode descriptor set");
-        const VkDescriptorImageInfo im[3] = {{d.samp_dec, d.mshw ? d.msr.view : d.pre.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, {d.samp_dec, d.fogr.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, {d.samp_dec, d.dsr_depth_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL}};
+        const VkDescriptorImageInfo im[3] = {{d.samp_dec, d.mshw ? d.msr.view : d.lite ? d.pren : d.pre.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, {d.samp_dec, d.lite ? d.fog_ms.view : d.fogr.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, {d.samp_dec, d.lite ? d.ds_depth_view : d.dsr_depth_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL}};
         const VkDescriptorBufferInfo bi{vk_buf(d.post[i]), 0, sizeof(GpuPost)};
         VkWriteDescriptorSet w[4]{};
         for (u32 k = 0; k < 4; ++k) { w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[k].dstSet = d.set_dec[i]; w[k].dstBinding = k; w[k].descriptorCount = 1;
           w[k].descriptorType = k < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; if (k < 3) w[k].pImageInfo = &im[k]; else w[k].pBufferInfo = &bi; }
-        if (d.mshw) a.vkUpdateDescriptorSets(vk->dev, 4, w, 0, nullptr); else a.vkUpdateDescriptorSets(vk->dev, 1, w, 0, nullptr);
+        if (d.mshw || d.lite) a.vkUpdateDescriptorSets(vk->dev, 4, w, 0, nullptr); else a.vkUpdateDescriptorSets(vk->dev, 1, w, 0, nullptr);
       }
       VkPipelineShaderStageCreateInfo st[2]{};
       st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
       st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = d.mod_fs; st[0].pName = "main";
       st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = d.mod_dec; st[1].pName = "main";
-      const VkBool32 dec_crack = (d.mshw ? d.crack : !d.direct) ? VK_TRUE : VK_FALSE;   // constant_id 2: the crack fill (Impl::crack); in lean_crack.frag, the resolve's flags to read
-      const VkBool32 dec_sc[2] = {dec_crack, d.edge ? VK_TRUE : VK_FALSE};   // and constant_id 3: the edge blend (Impl::edge; lean_crack.frag alone)
+      const VkBool32 dec_crack = (d.mshw || d.lite ? d.crack : !d.direct) ? VK_TRUE : VK_FALSE;   // constant_id 2: the crack fill (Impl::crack); in lean_crack.frag, the resolve's flags to read
+      VkBool32 dec_sc[2] = {dec_crack, d.edge || d.lite ? VK_TRUE : VK_FALSE};   // (lean_v3d_final.frag's 3: a frame that fogs)
+        // and constant_id 3: the edge blend (Impl::edge; lean_crack.frag alone)
       const VkSpecializationMapEntry dec_me[2] = {{2, 0, sizeof(VkBool32)}, {3, sizeof(VkBool32), sizeof(VkBool32)}};
       const VkSpecializationInfo dec_si{d.mshw ? 1u : 2u, dec_me, sizeof dec_sc, dec_sc};
       st[1].pSpecializationInfo = &dec_si;
@@ -1000,6 +1049,7 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
       static const VkDynamicState fs_dyn[1] = {VK_DYNAMIC_STATE_SCISSOR}; VkPipelineDynamicStateCreateInfo fs_dys{}; fs_dys.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO; fs_dys.dynamicStateCount = 1; fs_dys.pDynamicStates = fs_dyn;   // the frame's area (Impl::flat1x)
       gpi.pDynamicState = &fs_dys;
       if (a.vkCreateGraphicsPipelines(vk->dev, vk->pcache, 1, &gpi, nullptr, &d.pipe_dec) != VK_SUCCESS) return fail("resolve decode pipeline");
+      if (d.lite) { dec_sc[1] = VK_FALSE; if (a.vkCreateGraphicsPipelines(vk->dev, vk->pcache, 1, &gpi, nullptr, &d.pipe_dec_nofog) != VK_SUCCESS) return fail("record pipeline"); }
     }
   }
 
@@ -1042,6 +1092,9 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = kind == P_MASK_CLEAR ? d.mod_fs : d.mod_vert; st[0].pName = "main";
     // The stages without discards: the same pipelines with the other fragment stage, where there is one.
     const bool nd = kind == P_TRANS_ONE_ND || kind == P_TRANS_ONE_DW_ND || kind == P_SHADOW_ND;
+    const bool lt = kind == P_LITE_EARLY || kind == P_LITE_TEST, lt_drawn = kind == P_LITE_DRAWN;   // Impl::lite
+    if ((lt || lt_drawn) && !d.lite) { *out = VK_NULL_HANDLE; return true; }
+    if (lt) kind = kind == P_LITE_EARLY ? P_OPAQUE_EARLY : P_OPAQUE;
     if (nd) { if (!d.nodiscard) { *out = VK_NULL_HANDLE; return true; } kind = kind == P_TRANS_ONE_ND ? P_TRANS_ONE : kind == P_TRANS_ONE_DW_ND ? P_TRANS_ONE_DW : P_SHADOW; }
     const bool trans_pass = kind == P_TRANS_A || kind == P_TRANS_B || kind == P_TRANS_A_DW || kind == P_TRANS_B_DW;
     const bool keep = kind == P_TRANS_KEEP || kind == P_TRANS_KEEP_DW;
@@ -1057,7 +1110,8 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
     VkSpecializationMapEntry me7[9]; std::memcpy(me7, d.draw_me, sizeof d.draw_me); me7[6] = {8, 6 * sizeof(VkBool32), sizeof(VkBool32)}; me7[7] = {9, 7 * sizeof(VkBool32), sizeof(VkBool32)}; me7[8] = {10, 8 * sizeof(VkBool32), sizeof(VkBool32)};
     const VkSpecializationInfo si7{9, me7, sizeof sc7, sc7};
     st[1].pSpecializationInfo = &si7;
-    const bool stencil_only = kind == P_MASK_CLEAR || kind == P_SHADOW_PREP;
+    const bool stencil_only = kind == P_MASK_CLEAR || kind == P_SHADOW_PREP || lt_drawn;
+    if (lt_drawn) st[0].module = d.mod_fs;
     VkPipelineVertexInputStateCreateInfo vin{}; vin.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     VkPipelineInputAssemblyStateCreateInfo ia{}; ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO; ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkViewport vp{0.f, 0.f, static_cast<float>(W), static_cast<float>(H), 0.f, 1.f}; VkRect2D sc{{0, 0}, {W, H}};
@@ -1068,11 +1122,12 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
     dss.depthTestEnable = stencil_only ? VK_FALSE : VK_TRUE;
     dss.depthCompareOp = wbuf ? (eq ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_GREATER) : (eq ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_LESS);
     dss.depthWriteEnable = (kind == P_OPAQUE || kind == P_OPAQUE_EARLY || kind == P_TRANS_OPQ || kind == P_TRANS_A_DW || kind == P_TRANS_B_DW || kind == P_TRANS_ONE_DW || kind == P_TRANS_KEEP_DW) ? VK_TRUE : VK_FALSE;
-    dss.stencilTestEnable = VK_TRUE;
+    dss.stencilTestEnable = lt ? VK_FALSE : VK_TRUE;
+    if (lt_drawn) { dss.depthTestEnable = VK_TRUE; dss.depthCompareOp = wbuf ? VK_COMPARE_OP_LESS : VK_COMPARE_OP_GREATER; }   // behind what was drawn there
     VkStencilOpState so{};
     so.failOp = VK_STENCIL_OP_KEEP; so.depthFailOp = VK_STENCIL_OP_KEEP; so.passOp = VK_STENCIL_OP_KEEP; so.compareOp = VK_COMPARE_OP_ALWAYS; so.compareMask = 0; so.writeMask = 0; so.reference = 0;
     switch (kind) {
-      case P_OPAQUE: case P_OPAQUE_EARLY: case P_TRANS_OPQ:   // drawn, not translucent, this code (reference = drawn | code, set per draw)
+      case P_LITE_DRAWN: case P_OPAQUE: case P_OPAQUE_EARLY: case P_TRANS_OPQ:   // drawn, not translucent, this code (reference = drawn | code, set per draw)
         so.passOp = VK_STENCIL_OP_REPLACE; so.writeMask = S_DRAWN | S_T | S_CODE; break;
       case P_TRANS_A: case P_TRANS_A_DW:   // over an undrawn pixel: written as is, now drawn, translucent, this code. The reference
         // (drawn | T | code, set per draw) serves the compare and the replace both, so the "undrawn" test is NOT_EQUAL on the drawn bit.
@@ -1157,7 +1212,7 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
     gpi.pColorBlendState = &cbs; gpi.layout = d.layout; gpi.renderPass = d.rp; gpi.subpass = 1;
     static const VkDynamicState fs_dyn[1] = {VK_DYNAMIC_STATE_SCISSOR}; VkPipelineDynamicStateCreateInfo fs_dys{}; fs_dys.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO; fs_dys.dynamicStateCount = 1; fs_dys.pDynamicStates = fs_dyn;   // the frame's area (Impl::flat1x)
     gpi.pDynamicState = &fs_dys;
-    if (d.mshw) {
+    if (d.mshw || d.lite) {
     } else if (!d.direct) {
       if (a.vkCreateGraphicsPipelines(vk->dev, vk->pcache, 1, &gpi, nullptr, &d.pipe_resolve) != VK_SUCCESS) return fail("resolve pipeline");
     } else {
@@ -1207,7 +1262,7 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
   d.notoon_build = std::thread([&d, pipeline] {
     for (u32 wb = 0; wb < 2; ++wb) for (u32 eq = 0; eq < 2; ++eq) for (u32 k = 0; k < P_COUNT; ++k) {
       const bool one = k == P_TRANS_ONE || k == P_TRANS_ONE_DW || k == P_TRANS_KEEP || k == P_TRANS_KEEP_DW, ab = k == P_TRANS_A || k == P_TRANS_B || k == P_TRANS_A_DW || k == P_TRANS_B_DW;
-      if (k == P_MASK || k == P_SHADOW_PREP || k == P_MASK_CLEAR || (one && !d.fetch) || (ab && d.fetch)) continue;
+      if (k == P_MASK || k == P_SHADOW_PREP || k == P_MASK_CLEAR || k == P_LITE_DRAWN || (one && !d.fetch) || (ab && d.fetch)) continue;
       if (d.split && !pipeline(false, wb != 0, eq != 0, k, &d.pipe_nm[0][wb][eq][k], true)) { d.pipe_nm[0][wb][eq][k] = VK_NULL_HANDLE; }
       if (!pipeline(false, wb != 0, eq != 0, k, &d.pipe[0][wb][eq][k])) { d.pipe[0][wb][eq][k] = VK_NULL_HANDLE; }
     }
@@ -1226,7 +1281,7 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
   const double pipes_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pipes).count();
   dev.save_pipeline_cache();
   std::fprintf(stderr, "gpu lean: %u%sx%s, %s depth/stencil%s%s%s; pipelines %.0f ms\n", d.scale2 / 2, (d.scale2 & 1) ? ".5" : "", d.msaa ? " with 4x MSAA" : d.edge ? " with the DS edge blend" : " (no MSAA)", d.ds_format == VK_FORMAT_D24_UNORM_S8_UINT ? "D24S8" : "D32S8", "",
-               !d.fetch ? "" : d.fetch == 2 ? ", one-pass translucency (DS blend)" : ", one-pass translucency", d.direct ? ", direct output" : "", pipes_ms);
+               !d.fetch ? "" : d.fetch == 2 ? ", one-pass translucency (DS blend)" : ", one-pass translucency", d.direct ? ", direct output" : d.lite ? ", V3D path" : "", pipes_ms);
   return self;
 }
 
@@ -1411,6 +1466,50 @@ bool Lean::submit(u32 npoly, u32 nvert, u32 ntexels, const GpuFrame& fin) {
     p.row_base = pk(s0, s1); p.pad_ = pk(t0, t1);
   }
 
+  // Impl::lite, W-buffered: the depth is wscale / w, wscale the frame's nearest w (GpuFrame::wscale, as in the GL
+  // raster), and not 1 / w. That needs a floating depth: in V3D's 24 bits a w of two million was within a few steps of
+  // the rear plane, and what lay on New Super Mario Bros.'s map, or stood on it, was cut by the ground.
+  float wscale = 1.f;
+  if (d.lite && wbuf) {
+    s32 zmin = 0xFFFFFF;
+    for (u32 k = 0; k < npoly; ++k) for (u32 n = 0; n < gp[k].nverts; ++n) zmin = std::min(zmin, gv[gp[k].first_vert + n].z);
+    wscale = static_cast<float>(std::max(zmin - 256, 1));   // a depth-equal polygon is drawn 255 nearer (lean.vert)
+  }
+
+  // Impl::lite: the centre a fan of four or more vertices is drawn around (lean.vert has the why), made here once a
+  // polygon instead of once a vertex: the vertex stage's two loops over the polygon's vertices were most of it on
+  // V3D. The centres go after the frame's vertices in the slot's buffer; GpuPoly::span_base says where.
+  if (d.lite) {
+    GpuVert* const vout = static_cast<GpuVert*>(d.verts[slot].ptr);
+    const float gs = static_cast<float>(std::max(FS2, 2u)) * 0.5f / 16.0f;
+    u32 at = nvert;
+    for (u32 k = 0; k < npoly; ++k) {
+      GpuPoly& p = gpw[k];
+      p.span_base = DS_SPAN_NONE;
+      if (p.nverts < 4u || at >= DS_MAX_VERTS) continue;
+      const GpuVert* v = gv + p.first_vert;
+      float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+      for (u32 n = 0; n < p.nverts; ++n) { const float x = std::floor(static_cast<float>(v[n].fx) * gs), y = std::floor(static_cast<float>(v[n].fy) * gs); x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+      if (x0 == x1 || y0 == y1) continue;   // within one column or row of pixels: from its first vertex
+      const float n = static_cast<float>(p.nverts);
+      float px_ = 0, py_ = 0, s = 0, t = 0, r = 0, g = 0, b = 0, iw = 0, z = 0;
+      for (u32 j = 0; j < p.nverts; ++j) {
+        const GpuVert& q = v[j]; const float qw = 1.0f / std::max(static_cast<float>(q.w), 1.0f);
+        px_ += static_cast<float>(q.fx); py_ += static_cast<float>(q.fy); iw += qw;
+        s += static_cast<float>(q.s) * qw; t += static_cast<float>(q.t) * qw; r += static_cast<float>(q.r) * qw; g += static_cast<float>(q.g) * qw; b += static_cast<float>(q.b) * qw;
+        z += wbuf ? static_cast<float>(q.z) * qw : static_cast<float>(q.z);
+      }
+      const float cw = 1.0f / iw;
+      GpuVert c{};
+      c.fx = static_cast<s32>(px_ / n); c.fy = static_cast<s32>(py_ / n); c.sx = c.fx >> 4; c.sy = c.fy >> 4;
+      c.w = static_cast<s32>(n * cw + 0.5f); c.z = static_cast<s32>(std::floor((wbuf ? z * cw : z / n) + 0.5f));
+      c.s = static_cast<s32>(std::floor(s * cw + 0.5f)); c.t = static_cast<s32>(std::floor(t * cw + 0.5f));
+      c.r = static_cast<s32>(r * cw + 0.5f); c.g = static_cast<s32>(g * cw + 0.5f); c.b = static_cast<s32>(b * cw + 0.5f);
+      vout[at] = c; p.span_base = at++;
+    }
+    if (at > nvert) d.dev->flush(d.verts[slot], 0, sizeof(GpuVert) * at);
+  }
+
   // The frame's id codes (see the stencil layout).
   u8 code[64] = {};
   {
@@ -1467,7 +1566,7 @@ bool Lean::submit(u32 npoly, u32 nvert, u32 ntexels, const GpuFrame& fin) {
     }
     if (d.mshw) for (int k = 0; k < 3; ++k) cv[0].color.float32[k] = ca ? cv[0].color.float32[k] + 192.25f / 255.f : 0.f;   // drawn: + 192; undrawn: nothing (lean_msdec.frag)
     const float cz = static_cast<float>(f.clear_depth & 0xFFFFFF);
-    cv[1].depthStencil.depth = wbuf ? 1.f / std::max(cz, 1.f) : std::min(1.f, cz / 16777215.f);
+    cv[1].depthStencil.depth = wbuf ? wscale / std::max(cz, 1.f) : std::min(1.f, cz / 16777215.f);
     cv[1].depthStencil.stencil = ca ? (S_DRAWN | code[(f.clear_attr >> 24) & 0x3F]) : 0;
     cv[3].color.float32[0] = (f.clear_attr & 0x8000) ? 1.f : 0.f;   // the rear plane's fog bit
   }
@@ -1484,7 +1583,9 @@ bool Lean::submit(u32 npoly, u32 nvert, u32 ntexels, const GpuFrame& fin) {
   static const u32 skip = std::getenv("DS_LEAN_SKIP") ? static_cast<u32>(std::strtoul(std::getenv("DS_LEAN_SKIP"), nullptr, 16)) : 0u;   // DS_LEAN_SKIP (bisect): pass kinds below; bit 13: no edge-marking draw
   stamp(1);
   VkRenderPassBeginInfo rbi{}; rbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO; const bool nm = d.split && !marking; VkPipeline (*const P)[2][2][P_COUNT] = vfog ? (nm ? d.pipe_vf_nm : d.pipe_vf) : nm ? d.pipe_nm : d.pipe;
-  rbi.renderPass = d.mshw ? d.rp_hw[marking ? 1 : 0][(f.dispcnt & 128u) ? 1 : 0] : marking ? d.rp_keep : nm ? d.rp_nm : d.rp; rbi.framebuffer = nm ? d.fb_nm[slot] : d.fb[slot]; rbi.renderArea = {{0, 0}, {W, H}}; rbi.clearValueCount = d.mshw ? 8 : (d.mark && d.msaa) ? 6 : d.mark ? 5 : 4; rbi.pClearValues = cv;
+  rbi.renderPass = d.lite ? d.rp_lt[nm ? 1 : 0][(f.dispcnt & 128u) ? 1 : 0] : d.mshw ? d.rp_hw[marking ? 1 : 0][(f.dispcnt & 128u) ? 1 : 0] : marking ? d.rp_keep : nm ? d.rp_nm : d.rp; rbi.framebuffer = nm ? d.fb_nm[slot] : d.fb[slot]; rbi.renderArea = {{0, 0}, {W, H}}; rbi.clearValueCount = d.mshw ? 8 : (d.mark && d.msaa) ? 6 : d.mark ? 5 : 4; rbi.pClearValues = cv;
+  const VkClearValue cv_lt[4] = {cv[0], cv[1], cv[3], cv[4]};
+  if (d.lite) { rbi.clearValueCount = nm ? 3 : 4; rbi.pClearValues = cv_lt; }
   a.vkCmdBeginRenderPass(cb, &rbi, VK_SUBPASS_CONTENTS_INLINE);
   a.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, d.layout, 0, 1, &d.set[slot], 0, nullptr);
   if (d.fetch) a.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, d.layout, 1, 1, &d.set_in[slot], 0, nullptr);   // binding 3: the tile's colour
@@ -1492,6 +1593,7 @@ bool Lean::submit(u32 npoly, u32 nvert, u32 ntexels, const GpuFrame& fin) {
   if (marking) fp.flags2 |= DS_FF2_EDGEMARK;
   if (d.edge && (f.flags2 & DS_FF2_GAME_AA)) fp.flags2 |= DS_FF2_EDGE_AA;
   if (vfog) { fp.flags2 |= DS_FF2_VFOG; fp.fog_rgb = fog6[0] | (fog6[1] << 8) | (fog6[2] << 16); }
+  std::memcpy(&fp.wscale, &wscale, sizeof wscale);
   fp.flags2 |= DS_FF2_CENTRE;   // polygons of four or more vertices as fans around their centre (lean.vert)
   a.vkCmdPushConstants(cb, d.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(GpuFrame), &fp);
   u32 draws = 0;
@@ -1582,9 +1684,27 @@ bool Lean::submit(u32 npoly, u32 nvert, u32 ntexels, const GpuFrame& fin) {
       s32 zmin = 0x7FFFFFFF; for (u32 k = 0; k < p.nverts; ++k) zmin = std::min(zmin, v[k].z); return zmin;
     };
     d.key.clear(); d.key.reserve(first_ordered);
+    // Impl::lite: the stencil code most of the prefix has (0 for the ids no translucent or shadow polygon shares) goes
+    // into the stencil with the drawn bit, by the triangle; the polygons of another code write theirs. An opaque
+    // pixel's code is read by the shadows alone (the translucent passes compare it with the translucent bit set).
+    u32 main_code = 0; bool shadows = false;
+    if (d.lite) {
+      for (u32 k = first_ordered; k < npoly && !shadows; ++k) shadows = (gp[k].flags & DS_PF_SHADOW) != 0u;
+      if (shadows) { u32 n[32] = {}; for (u32 k = 0; k < first_ordered; ++k) ++n[code_of(gp[k]) & 31u]; for (u32 c = 1; c < 32; ++c) if (n[c] > n[main_code]) main_code = c; }
+    }
+    // One that reaches the rear plane's depth writes its own too: the triangle cannot tell it from the rear plane (a sky
+    // drawn there, whose translucent clouds then found nothing under them, Blood of Bahamut).
+    const float rear = cv[1].depthStencil.depth, front = wbuf ? std::min(rear + 1.3e-7f, 1.f) : std::max(rear - 1.3e-7f, 0.f);
+    auto coded = [&](const GpuPoly& p) {
+      if (shadows && code_of(p) != main_code) return true;
+      const GpuVert* v = gv + p.first_vert;
+      s32 zmax = 0; for (u32 k = 0; k < p.nverts; ++k) zmax = std::max(zmax, v[k].z);
+      return wbuf ? wscale / static_cast<float>(std::max(zmax, 1)) <= front + 1.5e-7f : static_cast<float>(zmax) / 16777215.f >= front - 1.5e-7f;
+    };
     const u32 noearly = DS_PF_TEX_ALPHA;
+    // Impl::lite: the polygons with a stencil code after all the others, whatever their kind.
     // Key: alpha-tested last, then by stencil code (one reference per run; nearly all are code 0), then near to far.
-    for (u32 k = 0; k < first_ordered; ++k) { const bool at = (gp[k].flags & noearly) != 0, eq = (gp[k].attr & 0x4000u) != 0; d.key.emplace_back((at ? (s64{1} << 40) : 0) + (eq ? (s64{1} << 38) : 0) + (s64{code_of(gp[k])} << 32) + nearest(gp[k]), k); }
+    for (u32 k = 0; k < first_ordered; ++k) { const bool at = (gp[k].flags & noearly) != 0, eq = (gp[k].attr & 0x4000u) != 0; d.key.emplace_back((d.lite && coded(gp[k]) ? (s64{1} << 42) : 0) + (at ? (s64{1} << 40) : 0) + (eq ? (s64{1} << 38) : 0) + (d.lite && !coded(gp[k]) ? 0 : s64{code_of(gp[k])} << 32) + nearest(gp[k]), k); }
     std::sort(d.key.begin(), d.key.end());
     // DS_LEAN_KEYREV=1: the prefix far to near instead (diagnostic: the
     // depth test makes the order free, so any output that changes is order-dependent).
@@ -1599,7 +1719,27 @@ bool Lean::submit(u32 npoly, u32 nvert, u32 ntexels, const GpuFrame& fin) {
     for (u32 k = 0; k < first_ordered; ++k) { d.sorted[k] = gp[d.key[k].second]; if (!(gp[d.key[k].second].flags & noearly)) ++n_early; }
     sorted_p = d.sorted.data();
     std::memcpy(out_p, sorted_p, sizeof(GpuPoly) * first_ordered);
-    for (u32 k = 0; k < first_ordered;) {
+    if (d.lite) {
+      auto cls = [&](u32 k) { return (coded(sorted_p[k]) ? 256u | code_of(sorted_p[k]) : 0u) | ((sorted_p[k].flags & noearly) ? 64u : 0u) | ((sorted_p[k].attr & 0x4000u) ? 128u : 0u); };
+      bool stencil = false;   // whether the drawn bits are in the stencil yet
+      for (u32 k = 0; k <= first_ordered;) {
+        if (!stencil && (k == first_ordered ? first_ordered < npoly : coded(sorted_p[k]))) {
+          // The drawn bit and the main code wherever something lies in front of the rear plane: a triangle over the frame a
+          // step or two of the depth buffer nearer than that plane (the viewport's depth range gives it its depth).
+          VkViewport vq{0.f, 0.f, static_cast<float>(W), static_cast<float>(H), front, front};
+          a.vkCmdSetViewport(cb, 0, 1, &vq); use(P[1][wbuf][0][P_LITE_DRAWN]); a.vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, S_DRAWN | main_code);
+          a.vkCmdDraw(cb, 3, 1, 0, 0); ++draws;
+          vq.minDepth = 0.f; vq.maxDepth = 1.f; a.vkCmdSetViewport(cb, 0, 1, &vq);
+          stencil = true;
+        }
+        if (k == first_ordered) break;
+        const u32 c = cls(k), kind = (c & 64u) ? 1u : 0u, eq = (c & 128u) ? 1u : 0u;
+        u32 j = k + 1; while (j < first_ordered && cls(j) == c) ++j;
+        const u32 pk = (c & 256u) ? (kind ? P_OPAQUE : P_OPAQUE_EARLY) : (kind ? P_LITE_TEST : P_LITE_EARLY);
+        use(P[toon][wbuf][eq][pk] ? P[toon][wbuf][eq][pk] : P[1][wbuf][eq][pk]); a.vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, S_DRAWN | (c & 63u)); draw(kind, k, j - k);
+        k = j;
+      }
+    } else for (u32 k = 0; k < first_ordered;) {
       const u32 c = code_of(sorted_p[k]); const bool early = k < n_early, eq = (sorted_p[k].attr & 0x4000u) != 0;
       u32 j = k + 1;
       while (j < first_ordered && code_of(sorted_p[j]) == c && (j < n_early) == early && ((sorted_p[j].attr & 0x4000u) != 0) == eq) ++j;
@@ -1766,7 +1906,7 @@ bool Lean::submit(u32 npoly, u32 nvert, u32 ntexels, const GpuFrame& fin) {
       });
       a.vkCmdSetScissor(cb, 0, 1, &whole);
     } else occ(9, [&] { a.vkCmdDraw(cb, 3, 1, 0, 0); });
-  } else if (d.mshw) {   // the hardware resolves at the subpass's end; the record is written from that below
+  } else if (d.mshw || d.lite) {   // (lite: the record is made from the stored attachments) the hardware resolves at the subpass's end; the record is written from that below
   } else {
     a.vkCmdNextSubpass(cb, VK_SUBPASS_CONTENTS_INLINE);
     a.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, d.pipe_resolve); a.vkCmdSetScissor(cb, 0, 1, &whole);
@@ -1774,10 +1914,10 @@ bool Lean::submit(u32 npoly, u32 nvert, u32 ntexels, const GpuFrame& fin) {
     occ(9, [&] { a.vkCmdDraw(cb, 3, 1, 0, 0); });
   }
   a.vkCmdEndRenderPass(cb);
-  if (d.mshw || d.pre.img) {
+  if (d.mshw || d.lite || d.pre.img) {
     VkRenderPassBeginInfo rb{}; rb.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO; rb.renderPass = d.rp_dec; rb.framebuffer = d.fb_dec[slot]; rb.renderArea = {{0, 0}, {W, H}};
     a.vkCmdBeginRenderPass(cb, &rb, VK_SUBPASS_CONTENTS_INLINE);
-    a.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, d.pipe_dec); a.vkCmdSetScissor(cb, 0, 1, &whole);
+    a.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, d.lite && !(f.dispcnt & 128u) ? d.pipe_dec_nofog : d.pipe_dec); a.vkCmdSetScissor(cb, 0, 1, &whole);
     a.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, d.layout_dec, 0, 1, &d.set_dec[slot], 0, nullptr);
     a.vkCmdPushConstants(cb, d.layout_dec, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(GpuFrame), &fp);
     occ(9, [&] { a.vkCmdDraw(cb, 3, 1, 0, 0); });

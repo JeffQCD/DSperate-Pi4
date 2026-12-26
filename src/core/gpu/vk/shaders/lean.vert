@@ -43,6 +43,10 @@ layout(location = 8) flat out ivec4 v_tex;  // arena offset, width, blend mode |
 // coordinate against each side that is one (0 on the side, 1 at the vertex across; a side inside the polygon
 // holds 1 throughout). The DS marks a polygon's edge pixels alone, not where its texture cuts texels out.
 layout(location = 9) noperspective out vec3 v_edge;
+#ifdef DS_V3D   // lean_v3d.frag
+layout(location = 11) flat out uint v_or;     // or'ed to the texel: an untextured polygon's is white, alpha 31
+layout(location = 12) flat out float v_fogb;  // the fog bit
+#endif
 // The DS's fog density at a depth (lean_fog.frag's): the table's two entries around it, 0-128.
 float fog_density(uint z) {
   uint id, frac;
@@ -93,6 +97,9 @@ void main() {
   // keeps the fan from its first vertex.
   // A wireframe polygon (alpha 0) is left out (the DS draws its outline only).
   if (((p.attr >> 16) & 0x1Fu) == 0u && (p.flags & (DS_PF_SHADOW | DS_PF_SHADOW_MASK)) == 0u) { gl_Position = vec4(2.0, 2.0, 0.0, 1.0); v_poly = 0u; v_rgb = vec3(0); v_st = vec2(0); v_z = 0.0; v_zp = 0.0; v_fogn = 1.0; v_fogp = 1.0; return; }
+#ifdef DS_V3D   // the centre made by the CPU (vk_lean.cpp Impl::lite)
+  bool cfan = p.span_base != DS_SPAN_NONE;
+#else
   bool cfan = (pc.f.flags2 & DS_FF2_CENTRE) != 0u && p.nverts >= 4u;
   if (cfan) {
     float gs0 = float(max(pc.f.scale2, 2u)) * 0.5;
@@ -100,11 +107,15 @@ void main() {
     for (uint j = 0u; j < p.nverts; ++j) { vec2 gp = floor(vec2(float(verts[p.first_vert + j].fx), float(verts[p.first_vert + j].fy)) * gs0 / 16.0); lo = min(lo, gp); hi = max(hi, gp); }
     if (lo.x == hi.x || lo.y == hi.y) cfan = false;
   }
+#endif
   if (cfan ? tri >= p.nverts : tri + 2u >= p.nverts) { gl_Position = vec4(2.0, 2.0, 0.0, 1.0); v_poly = 0u; v_rgb = vec3(0); v_st = vec2(0); v_z = 0.0; v_zp = 0.0; v_fogn = 1.0; v_fogp = 1.0; return; }
   // The fan triangle's three vertices; this one is vt.
   GpuVert ta = verts[p.first_vert], tb = verts[p.first_vert + tri + 1u], tc = verts[p.first_vert + tri + 2u];
   if (cfan) {
     tb = verts[p.first_vert + tri]; tc = verts[p.first_vert + (tri + 1u == p.nverts ? 0u : tri + 1u)];
+#ifdef DS_V3D
+    ta = verts[p.span_base];
+#else
     float n = float(p.nverts), iw = 0.0, zs = 0.0;
     vec2 cp = vec2(0.0), cst = vec2(0.0); vec3 crgb = vec3(0.0);
     bool wb = (pc.f.flags & DS_FF_WBUFFER) != 0u;
@@ -124,6 +135,7 @@ void main() {
     // for 5029), and a shadow drawn at its sprite's own depth, which the DS's test refuses, showed through the
     // sprite between the fan's seams (SM64's file select, the arrow).
     ta.z = int(floor((wb ? zs * cw : zs / n) + 0.5));
+#endif
   }
   // A sprite at 1x (DS_PF_SPRITE, vk_layout.h): its vertices on whole pixels, and the texture read half a pixel
   // up and left, at the pixel's corner (a 128th short of it, so a coordinate on a texel's edge stays in the texel).
@@ -156,7 +168,11 @@ void main() {
   // with w 1. The depth is then the value itself, not the value times w over w, whose last bit differs from one
   // triangle to the next at the same depth: with the centre's depth right (above), slivers of that shadow were left.
   if (ta.w == tb.w && tb.w == tc.w) w = 1.0;
+#ifdef DS_V3D
+  float zc = wbuf ? (uintBitsToFloat(pc.f.wscale) / max(zd, 1.0)) * w : (zd / 16777215.0) * w;   // a 24-bit depth (vk_lean.cpp)
+#else
   float zc = wbuf ? (1.0 / max(zd, 1.0)) * w : (zd / 16777215.0) * w;
+#endif
   gl_Position = vec4(x * w, y * w, zc, w);
   v_poly = pi; poly_out(p);
   {
@@ -195,4 +211,12 @@ void main() {
   v_zp = z;
   v_fogn = fk;
   v_fogp = fk;
+#ifdef DS_V3D
+  v_rgb = v_rgb * 0.125 + (1.0 + 1.0 / 64.0);
+  v_st = (v_st + 0.03125) * 0.0625;
+  const bool tex = (p.flags & DS_PF_TEXTURED) != 0u;
+  v_or = tex ? 0u : 0x1F7FFFu;
+  v_fogb = float((v_tex.z >> 7) & 1);
+  if (tex) v_pb >>= 4; else { v_pb = ivec4(0); v_wrap = ivec4(0); v_tex.xy = ivec2(0); }   // the arena's first texel, read for nothing
+#endif
 }

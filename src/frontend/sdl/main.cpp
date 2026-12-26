@@ -5484,6 +5484,8 @@ sdl_ready:
       // The raster follows the setting and the windows (rebuilt at its next frame; frames in between show at the old scale).
       {
         ds::gpu::Renderer3D& r3 = nds.gpu3d.renderer();
+        const ds::u32 layer = *r3.gpu_api() ? gpu3d_scale2 : 2;   // the setting: the views are laid out for it, then hold the raster to their size
+        display.set_layer_scale2(layer); if (dual_window) display2.set_layer_scale2(layer);
         const ds::u32 want = gpu3d_scale2_now(gpu3d_scale2, display, display2, dual_window);
         if (want != gpu3d_scale2_asked) {
           if (*r3.gpu_api()) warm_gpu3d(r3.aa(), want, paused);

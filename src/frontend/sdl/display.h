@@ -216,6 +216,10 @@ public:
   // under scanline-tier rotation it's the presented (panel) size. For
   // drawing, ask canvas() instead.
   void output_size(int& w, int& h) const;
+  // A window point as map_point() takes it, where the scanout is of another size than the window (scale_canvas).
+  void from_window(int& x, int& y) const;
+  // The 3D layer's scale the views should hold whole, in half units (scale_canvas).
+  void set_layer_scale2(u32 s) { layer_scale2_ = s; }
 
   // The whole output buffer for the frontend's own drawing (pause menu,
   // overlays), in panel pixels. Valid between begin_frame() and present();
@@ -270,6 +274,10 @@ private:
   // The window's size as it is presented. SDL's own, but under an SDL that reports the panel turned (turned_)
   // the window is the logical side and the scanout buffer the panel's.
   void presented_size(int& w, int& h) const;
+  // The Vulkan present on a sink that scales as it scans out: the size to draw a w x h panel at, so that the largest
+  // view is the DS's screen a whole number of times the 3D layer's scale. The enlargement from there on costs the GPU
+  // nothing, and it is most of what a frame costs a Raspberry Pi 4 at 1080p.
+  void scale_canvas(int& w, int& h) const;
   // Points the frame at the logical staging buffer under rotation, clearing
   // what the last frame left; the presented buffer is kept for present().
   void take_frame(u32* px, u32 stride, int w, int h, int idx, Target out[SCREENS]);
@@ -303,6 +311,7 @@ private:
   int               rot_wanted_ = 0;      // set_rotation(); DS_ROTATE otherwise
   int               rot_ = 0;             // in effect on the scanline tiers
   bool              turned_ = false;      // KMS under an SDL that reports the panel turned: rot_ is SDL's turn plus the one asked for
+  u32               layer_scale2_ = 2;
   int               ptr_rot_ = 0;         // under turned_, the turn asked for: the one between SDL's pointer frame and ours
   int               phys_w_ = 0, phys_h_ = 0;   // the presented buffer's size (scaled_w_/h_ are logical)
   std::vector<u32>  stage_;               // the logical frame under rotation

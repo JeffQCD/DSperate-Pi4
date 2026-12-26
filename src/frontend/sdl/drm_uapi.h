@@ -56,6 +56,21 @@ struct mode_fb_cmd2 {
   uint64_t modifier[4];
 };
 
+struct set_client_cap { uint64_t capability, value; };
+constexpr uint64_t CLIENT_CAP_UNIVERSAL_PLANES = 2;
+
+struct mode_get_plane_res { uint64_t plane_id_ptr; uint32_t count_planes; };
+struct mode_get_plane {
+  uint32_t plane_id, crtc_id, fb_id, possible_crtcs, gamma_size, count_format_types;
+  uint64_t format_type_ptr;
+};
+struct mode_set_plane {
+  uint32_t plane_id, crtc_id, fb_id, flags;
+  int32_t crtc_x, crtc_y;
+  uint32_t crtc_w, crtc_h;
+  uint32_t src_x, src_y, src_h, src_w;   // 16.16
+};
+
 struct mode_crtc_page_flip {
   uint32_t crtc_id, fb_id, flags, reserved;
   uint64_t user_data;
@@ -110,6 +125,10 @@ constexpr unsigned long IOCTL_MODE_GETENCODER   = DS_DRM_IOWR(0xA6, mode_get_enc
 constexpr unsigned long IOCTL_MODE_GETCONNECTOR = DS_DRM_IOWR(0xA7, mode_get_connector);
 constexpr unsigned long IOCTL_MODE_RMFB         = DS_DRM_IOWR(0xAF, unsigned int);
 constexpr unsigned long IOCTL_MODE_PAGE_FLIP    = DS_DRM_IOWR(0xB0, mode_crtc_page_flip);
+constexpr unsigned long IOCTL_SET_CLIENT_CAP    = _IOW('d', 0x0d, set_client_cap);
+constexpr unsigned long IOCTL_MODE_GETPLANERESOURCES = DS_DRM_IOWR(0xB5, mode_get_plane_res);
+constexpr unsigned long IOCTL_MODE_GETPLANE     = DS_DRM_IOWR(0xB6, mode_get_plane);
+constexpr unsigned long IOCTL_MODE_SETPLANE     = DS_DRM_IOWR(0xB7, mode_set_plane);
 constexpr unsigned long IOCTL_MODE_ADDFB2       = DS_DRM_IOWR(0xB8, mode_fb_cmd2);
 
 #undef DS_DRM_IOWR

@@ -111,9 +111,17 @@ bool DrmOut::open(SDL_Window* win, int w, int h, int display_index, bool* turned
   bool found = false;
   int seen = 0;
   for (u32 c : conns) {
+    // With no room for modes this asks the driver to probe, and HDMI then reads the EDID again and rebuilds the audio
+    // description under an open stream (sound lost now and then on a Pi): one mode's room takes the list it has.
+    drmu::mode_modeinfo one = {};
     drmu::mode_get_connector gc = {};
     gc.connector_id = c;
+    gc.modes_ptr = reinterpret_cast<uint64_t>(&one); gc.count_modes = 1;
     if (ioctl(fd_, drmu::IOCTL_MODE_GETCONNECTOR, &gc) < 0) continue;
+    if (gc.count_modes == 0) {
+      gc = {}; gc.connector_id = c;
+      if (ioctl(fd_, drmu::IOCTL_MODE_GETCONNECTOR, &gc) < 0) continue;
+    }
     std::vector<drmu::mode_modeinfo> modes(gc.count_modes);
     std::vector<u32> cencs(gc.count_encoders);
     gc.modes_ptr = reinterpret_cast<uint64_t>(modes.data());
@@ -163,6 +171,8 @@ bool DrmOut::open(SDL_Window* win, int w, int h, int display_index, bool* turned
   if (ioctl(fd_, drmu::IOCTL_MODE_SETCRTC, &sc) < 0) { std::perror("drm: SETCRTC"); close(); return false; }
   bufs_[0].busy = true;
   on_screen_ = 0;
+  panel_w_ = w_; panel_h_ = h_;
+  if (const char* e = std::getenv("DS_KMS_SCALE"); e && std::atoi(e) == 0) scales_ = false;
   pending_ = -1;
   queued_ = -1;
   dead_ = false;
@@ -170,6 +180,55 @@ bool DrmOut::open(SDL_Window* win, int w, int h, int display_index, bool* turned
   std::fprintf(stderr, "drm: display %d on connector %u crtc %u, %dx%d@%u\n",
                display_index, conn_, crtc_, w_, h_, mode.vrefresh);
   return true;
+}
+
+bool DrmOut::reopen(SDL_Window* win, int w, int h) {
+  const int d = display_, pw = panel_w_, ph = panel_h_;
+  close();
+  if (!open(win, pw > 0 ? pw : w, ph > 0 ? ph : h, d)) return false;
+  if ((w == w_ && h == h_) || !scales_) return true;
+  if (scale_from(w, h)) {
+    std::fprintf(stderr, "drm: %dx%d scaled to %dx%d by the display controller\n", w_, h_, panel_w_, panel_h_);
+    return true;
+  }
+  std::fprintf(stderr, "drm: the display controller does not scale %dx%d to the panel; drawing at its size\n", w, h);
+  scales_ = false;
+  close();
+  return open(win, pw > 0 ? pw : w, ph > 0 ? ph : h, d);
+}
+
+// The mode was set with a buffer that covers it, as SETCRTC asks. SETPLANE then puts a smaller one over the whole
+// panel; the page flips after it change the buffer alone, on an atomic driver, and the plane goes on scaling.
+bool DrmOut::scale_from(int w, int h) {
+  drmu::set_client_cap cap = {drmu::CLIENT_CAP_UNIVERSAL_PLANES, 1};
+  if (ioctl(fd_, drmu::IOCTL_SET_CLIENT_CAP, &cap) < 0) { std::perror("drm: universal planes"); return false; }
+  u32 ids[64];
+  drmu::mode_get_plane_res pr = {};
+  pr.plane_id_ptr = reinterpret_cast<uint64_t>(ids); pr.count_planes = 64;
+  if (ioctl(fd_, drmu::IOCTL_MODE_GETPLANERESOURCES, &pr) < 0) { std::perror("drm: GETPLANERESOURCES"); return false; }
+  u32 plane = 0;   // the primary: the one the modeset put our buffer on
+  for (u32 i = 0; i < std::min<u32>(pr.count_planes, 64) && !plane; ++i) {
+    drmu::mode_get_plane gp = {};
+    gp.plane_id = ids[i];
+    if (ioctl(fd_, drmu::IOCTL_MODE_GETPLANE, &gp) == 0 && gp.crtc_id == crtc_ && gp.fb_id == bufs_[0].fb) plane = ids[i];
+  }
+  if (!plane) { std::fprintf(stderr, "drm: no primary plane on crtc %u\n", crtc_); return false; }
+  Buf full[BUFS];
+  for (int i = 0; i < BUFS; ++i) std::swap(full[i], bufs_[i]);
+  w_ = w; h_ = h;
+  bool ok = true;
+  for (int i = 0; i < nbufs_ && ok; ++i) ok = alloc_buf(bufs_[i]);
+  if (ok) {
+    drmu::mode_set_plane sp = {};
+    sp.plane_id = plane; sp.crtc_id = crtc_; sp.fb_id = bufs_[0].fb;
+    sp.crtc_w = static_cast<u32>(panel_w_); sp.crtc_h = static_cast<u32>(panel_h_);
+    sp.src_w = static_cast<u32>(w_) << 16; sp.src_h = static_cast<u32>(h_) << 16;
+    ok = ioctl(fd_, drmu::IOCTL_MODE_SETPLANE, &sp) == 0;
+    if (!ok) std::perror("drm: SETPLANE");
+  }
+  if (ok) bufs_[0].busy = true;
+  for (Buf& b : full) drop_buf(b);
+  return ok;
 }
 
 void DrmOut::close() {
@@ -182,7 +241,7 @@ void DrmOut::close() {
   g_outs.erase(std::remove(g_outs.begin(), g_outs.end(), this), g_outs.end());
   fd_ = -1; crtc_ = 0; conn_ = 0;
   cur_ = on_screen_ = pending_ = queued_ = -1;
-  w_ = h_ = 0;
+  w_ = h_ = panel_w_ = panel_h_ = 0;
   dead_ = false;
 }
 

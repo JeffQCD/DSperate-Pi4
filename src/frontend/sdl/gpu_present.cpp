@@ -40,7 +40,13 @@ __asm__(".section .rodata\n.balign 4\n.globl ds_present_vert_data\nds_present_ve
         ".globl ds_present_frag_end\nds_present_frag_end:\n"
         ".balign 4\n.globl ds_present_merge_data\nds_present_merge_data:\n"
         ".incbin \"" DSPERATE_PRESENT_SHADER_DIR "/present_merge_frag.spv\"\n"
-        ".globl ds_present_merge_end\nds_present_merge_end:\n.previous\n");
+        ".globl ds_present_merge_end\nds_present_merge_end:\n"
+        ".balign 4\n.globl ds_present_v3dv_data\nds_present_v3dv_data:\n"
+        ".incbin \"" DSPERATE_PRESENT_SHADER_DIR "/present_v3d_vert.spv\"\n"
+        ".globl ds_present_v3dv_end\nds_present_v3dv_end:\n"
+        ".balign 4\n.globl ds_present_v3df_data\nds_present_v3df_data:\n"
+        ".incbin \"" DSPERATE_PRESENT_SHADER_DIR "/present_v3d_frag.spv\"\n"
+        ".globl ds_present_v3df_end\nds_present_v3df_end:\n.previous\n");
 // DS_VK_SPV_DIR=DIR (diagnostics, as the raster's: core/gpu/vk/vk_shaders.cpp): a present shader whose file is in
 // DIR is taken from there, so a variant can be timed on the device without a rebuild.
 static bool spv_override(const char* file, VkShaderModuleCreateInfo& si) {
@@ -60,7 +66,8 @@ static bool spv_override(const char* file, VkShaderModuleCreateInfo& si) {
 } // namespace
 // Outside the unnamed namespace: inside it GCC 15 gives the names internal linkage, and the link misses the
 // assembler's symbols.
-extern "C" const unsigned char ds_present_vert_data[], ds_present_vert_end[], ds_present_frag_data[], ds_present_frag_end[], ds_present_merge_data[], ds_present_merge_end[];
+extern "C" const unsigned char ds_present_vert_data[], ds_present_vert_end[], ds_present_frag_data[], ds_present_frag_end[], ds_present_merge_data[], ds_present_merge_end[],
+                          ds_present_v3dv_data[], ds_present_v3dv_end[], ds_present_v3df_data[], ds_present_v3df_end[];
 namespace {
 
 constexpr u32 kFrameWords = 256 * 192;     // one screen
@@ -117,6 +124,28 @@ struct GpuPresent::Impl {
   // The 3D merge (present_merge_frag.spv, nearest): opaque and fading, built on first use.
   VkShaderModule fmod_merge = VK_NULL_HANDLE;
   VkPipeline pipe_merge[2] = {};
+  // Broadcom's V3D: the seams and the plain merge by stages written for it (present_v3d.frag, KIND). DS_PRESENT_V3D=0: off.
+  bool v3d = false;
+  VkShaderModule vmod_v3d = VK_NULL_HANDLE, fmod_v3d = VK_NULL_HANDLE;
+  VkPipeline pipe_v3d[5] = {};   // KIND 0-3; 4: KIND 2 in a view
+  // Null where it is off or does not compile (then off): present.frag's own stands in.
+  VkPipeline v3d_pipeline(u32 kind) {
+    if (!v3d) return VK_NULL_HANDLE;
+    if (!vmod_v3d || !fmod_v3d) {
+      VkShaderModuleCreateInfo si{}; si.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+      si.codeSize = static_cast<size_t>(ds_present_v3dv_end - ds_present_v3dv_data); si.pCode = reinterpret_cast<const u32*>(ds_present_v3dv_data);
+      spv_override("present_v3d_vert.spv", si);
+      if (a->vkCreateShaderModule(vk->dev, &si, nullptr, &vmod_v3d) != VK_SUCCESS) { vmod_v3d = VK_NULL_HANDLE; v3d = false; return VK_NULL_HANDLE; }
+      si.codeSize = static_cast<size_t>(ds_present_v3df_end - ds_present_v3df_data); si.pCode = reinterpret_cast<const u32*>(ds_present_v3df_data);
+      spv_override("present_v3d_frag.spv", si);
+      if (a->vkCreateShaderModule(vk->dev, &si, nullptr, &fmod_v3d) != VK_SUCCESS) { fmod_v3d = VK_NULL_HANDLE; v3d = false; return VK_NULL_HANDLE; }
+    }
+    if (!pipe_v3d[kind]) {
+      pipe_v3d[kind] = make_pipeline(kind == 4u ? 2u : kind, 0, false, 255u, kind == 2u ? rp_pre : VK_NULL_HANDLE, true);
+      if (!pipe_v3d[kind]) { v3d = false; std::fprintf(stderr, "gpu present: the V3D stage %u failed to compile; the common one instead\n", kind); }
+    }
+    return pipe_v3d[kind];
+  }
   // A view's pipeline without what it does not use (present.frag FEAT): filter | fade << 4 | merge << 5 | FEAT << 8.
   std::unordered_map<u32, VkPipeline> pipe_feat;
   bool merge_failed = false;
@@ -227,13 +256,13 @@ struct GpuPresent::Impl {
   bool ok() const { return pipe[0] != VK_NULL_HANDLE; }
 
   // kind 0 opaque view, 1 fading view, 2 overlay.
-  VkPipeline make_pipeline(u32 filter, int kind, bool merge = false, u32 feat = 255u, VkRenderPass pass = VK_NULL_HANDLE) {
+  VkPipeline make_pipeline(u32 filter, int kind, bool merge = false, u32 feat = 255u, VkRenderPass pass = VK_NULL_HANDLE, bool own = false) {
     VkPipelineShaderStageCreateInfo st[2]{};
     for (int i = 0; i < 2; ++i) { st[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; st[i].pName = "main"; }
     const u32 consts[2] = {filter, feat};
     const VkSpecializationMapEntry me[2] = {{0, 0, sizeof(u32)}, {1, sizeof(u32), sizeof(u32)}};
     const VkSpecializationInfo spec{2, me, sizeof consts, consts};
-    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = vmod; st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = merge ? fmod_merge : fmod; st[1].pSpecializationInfo = &spec;
+    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = own ? vmod_v3d : vmod; st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = own ? fmod_v3d : merge ? fmod_merge : fmod; st[1].pSpecializationInfo = &spec;
     VkPipelineVertexInputStateCreateInfo vin{}; vin.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     VkPipelineInputAssemblyStateCreateInfo ia{}; ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO; ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
     VkPipelineViewportStateCreateInfo vs{}; vs.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO; vs.viewportCount = 1; vs.scissorCount = 1;
@@ -468,6 +497,9 @@ struct GpuPresent::Impl {
     if (layout) a->vkDestroyPipelineLayout(vk->dev, layout, nullptr);
     if (dsl) a->vkDestroyDescriptorSetLayout(vk->dev, dsl, nullptr);
     if (vmod) a->vkDestroyShaderModule(vk->dev, vmod, nullptr);
+    for (VkPipeline q : pipe_v3d) if (q) a->vkDestroyPipeline(vk->dev, q, nullptr);
+    if (vmod_v3d) a->vkDestroyShaderModule(vk->dev, vmod_v3d, nullptr);
+    if (fmod_v3d) a->vkDestroyShaderModule(vk->dev, fmod_v3d, nullptr);
     if (fmod) a->vkDestroyShaderModule(vk->dev, fmod, nullptr);
     if (src) dev->free(src);
     if (frames) {
@@ -530,6 +562,7 @@ std::unique_ptr<GpuPresent> GpuPresent::open(ScanoutOut& out, std::string* why) 
     if (d.a->vkCreateSampler(d.vk->dev, &sci, nullptr, &d.lsamp) != VK_SUCCESS) return fail("layer sampler failed");
   }
 
+  { const char* e = std::getenv("DS_PRESENT_V3D"); d.v3d = d.dev->limits().vendor_id == 0x14E4u && !(e && std::atoi(e) == 0); }
   VkShaderModuleCreateInfo si{}; si.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
   si.codeSize = static_cast<size_t>(ds_present_vert_end - ds_present_vert_data);
   si.pCode = reinterpret_cast<const u32*>(ds_present_vert_data);
@@ -952,7 +985,9 @@ bool GpuPresent::present(ScanoutOut& out, const u32* const fb[2], const View* vi
       if (static_cast<s64>(r.w) * r.h < 2 * static_cast<s64>(128 * s2) * (96 * s2)) continue;
     }
     if (!d.merge_pipeline(false) || !d.ensure_pre(s2)) continue;
-    VkPipeline pp = d.feat_pipeline(0, false, true, merge_feat(scr, SDL_Rect{0, 0, static_cast<int>(128 * s2), static_cast<int>(96 * s2)}), true);
+    const u32 pfeat = merge_feat(scr, SDL_Rect{0, 0, static_cast<int>(128 * s2), static_cast<int>(96 * s2)});
+    const VkPipeline p3 = (pfeat & (8u | 16u | 32u | 64u | 128u | 0x1000u)) == 0u ? d.v3d_pipeline(2) : VK_NULL_HANDLE;
+    VkPipeline pp = p3 ? p3 : d.feat_pipeline(0, false, true, pfeat, true);
     if (!pp) continue;
     const Impl::Pre& pi = d.pre[slot][scr];
     const VkDescriptorImageInfo mi{mfilt[v] != kNearest ? d.fsamp : d.lsamp, mfilt[v] == kSeamLinear ? pi.view_srgb : pi.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -976,6 +1011,7 @@ bool GpuPresent::present(ScanoutOut& out, const u32* const fb[2], const View* vi
     pq.b[3] = 256u << 16;
     pq.s[0] = 256.0f / static_cast<float>(pw); pq.s[1] = 192.0f / static_cast<float>(ph);
     pq.s[2] = 0.5f / static_cast<float>(pw);   pq.s[3] = 0.5f / static_cast<float>(ph);
+    if (p3) pq.s[2] = static_cast<float>(pw) / 256.0f, pq.b[1] = (static_cast<u32>(slot) * kSlotPlanes + kMergePlane + static_cast<u32>(scr)) * kFrameWords;
     a.vkCmdPushConstants(cb, d.layout, stages, 0, sizeof pq, &pq);
     a.vkCmdDraw(cb, 4, 1, 0, 0);
     a.vkCmdEndRenderPass(cb);
@@ -1026,6 +1062,29 @@ bool GpuPresent::present(ScanoutOut& out, const u32* const fb[2], const View* vi
       else if (premerged[scr] && mfilt[v] != kNearest) feat = 0x800u | (s2 << 16) | (mfilt[v] << 13);   // no grid under a filter
       else if (premerged[scr] && !(s2 & 1) && 128 * static_cast<int>(s2) <= r.w && 96 * static_cast<int>(s2) <= r.h) feat |= 0x800u | (s2 << 16);
       else feat |= merge_feat(scr, r);
+    }
+    // Blended seams, not fading: over the screen as it is, or over the picture merged above.
+    const bool seam2d = !mp && vfilter[v] == kSeamBlend && r.h >= 192, seam3d = mp && premerged[scr] && mfilt[v] == kSeamBlend && !cover[v];
+    if (VkPipeline p3 = !fade && (seam2d || seam3d) ? d.v3d_pipeline(seam3d ? 1 : 0) : VK_NULL_HANDLE) {
+      const float sw = seam3d ? 128.0f * static_cast<float>(merge->s[scr].scale2) : 256.0f, sh = seam3d ? 96.0f * static_cast<float>(merge->s[scr].scale2) : 192.0f;
+      pc.s[0] = sw / static_cast<float>(r.w); pc.s[1] = sh / static_cast<float>(r.h); pc.s[2] = 1.0f / sw; pc.s[3] = 1.0f / sh;
+      const float fv[3] = {static_cast<float>(2 * slot + (views[v].screen & 1)), static_cast<float>(r.w) / sw, static_cast<float>(r.h) / sh};
+      std::memcpy(&pc.b[1], fv, sizeof fv);
+      if (p3 != bound) { a.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p3); bound = p3; }
+      a.vkCmdPushConstants(cb, d.layout, stages, 0, sizeof pc, &pc);
+      a.vkCmdDraw(cb, 4, 1, 0, 0);
+      continue;
+    }
+    // By the nearest texel: the screen, or its merge here with a layer no finer than the view.
+    const bool near = !fade && vfilter[v] == kNearest && !cover[v];
+    const bool near3d = mp && mfilt[v] == kNearest && !premerged[scr] && (feat & (2u | 8u | 16u | 32u | 64u | 128u | 0x1000u)) == 0u;
+    if (VkPipeline p3 = near && (mp ? near3d : feat == 0u) ? d.v3d_pipeline(mp ? 4 : 3) : VK_NULL_HANDLE) {
+      Push pn = pc;
+      if (mp) { pn.b[1] = (static_cast<u32>(slot) * kSlotPlanes + kMergePlane + static_cast<u32>(scr)) * kFrameWords; pn.s[2] = static_cast<float>(merge->s[scr].scale2) * 0.5f; }
+      if (p3 != bound) { a.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p3); bound = p3; }
+      a.vkCmdPushConstants(cb, d.layout, stages, 0, sizeof pn, &pn);
+      a.vkCmdDraw(cb, 4, 1, 0, 0);
+      continue;
     }
     if (VkPipeline want = d.feat_pipeline(mp ? 0u : vfilter[v], fade, mp != VK_NULL_HANDLE, feat); want != bound) { a.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, want); bound = want; }
     if (fade) { const float k = static_cast<float>(inset_alpha) / 255.0f, bc[4] = {k, k, k, k}; a.vkCmdSetBlendConstants(cb, bc); }

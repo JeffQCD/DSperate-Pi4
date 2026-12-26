@@ -21,4 +21,10 @@ b lean_resolve_1x_frag lean_resolve.frag -DDS_SAMPLES=1
 for s in blk crack down fog mark msdec null; do b lean_${s}_frag lean_$s.frag; done
 b lean_mark_tile_vert lean_mark_tile.vert
 b tri_fs_vert tri_fs.vert
+b lean_v3d_vert lean.vert -DDS_V3D=1
+b lean_v3d_frag lean_v3d.frag
+b lean_v3d_frag_early lean_v3d.frag -DDS_EARLY=1
+b lean_v3d_frag_opq lean_v3d.frag -DDS_ALPHA_SEL=1
+b lean_v3d_frag_trans lean_v3d.frag -DDS_ALPHA_SEL=2
+b lean_v3d_final_frag lean_v3d_final.frag
 echo "gen_lean_shaders: done -- commit the .spv files beside their sources"

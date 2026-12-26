@@ -114,6 +114,30 @@ void Display::rotate_out(u32* dst, u32 dst_pitch) const {
 void Display::presented_size(int& w, int& h) const {
   SDL_GetWindowSize(win_, &w, &h);
   if (turned_) std::swap(w, h);
+  scale_canvas(w, h);
+}
+
+void Display::scale_canvas(int& w, int& h) const {
+  if (!gpu_ || !out_ || !out_->scales() || w <= 0 || h <= 0) return;
+  const int lw = rotated() ? h : w, lh = rotated() ? w : h;
+  View v[SCREENS] = {};
+  int n = SCREENS;
+  if (only_screen_ >= 0) { v[0] = frontend::place_single(only_screen_, lw, lh, int_scale_, upper_panel_); n = 1; }
+  else place(layout_, lw, lh, v, int_scale_);
+  int vw = 0;
+  for (int i = 0; i < n; ++i) if (v[i].shown) vw = std::max(vw, v[i].rect.w);
+  const int s = static_cast<int>(layer_scale2_), want = vw / 128 / s * s * 128;   // half units of 128 pixels
+  if (want <= 0 || want >= vw) return;
+  w = (w * want + vw / 2) / vw; h = (h * want + vw / 2) / vw;
+}
+
+void Display::from_window(int& x, int& y) const {
+  if (!gpu_ || !out_ || !out_->scales()) return;
+  int ww = 0, wh = 0;
+  SDL_GetWindowSize(win_, &ww, &wh);
+  int w = out_->width(), h = out_->height();
+  if (turned_) std::swap(w, h);
+  if (ww > 0 && wh > 0) { x = x * w / ww; y = y * h / wh; }
 }
 
 void Display::output_size(int& w, int& h) const {

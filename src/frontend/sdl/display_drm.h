@@ -34,7 +34,10 @@ public:
   // set it; width() and height() are then the panel's. Null: only an exact mode.
   bool open(SDL_Window* win, int w, int h, int display_index, bool* turned = nullptr);
 
-  bool reopen(SDL_Window* win, int w, int h) override { const int d = display_; close(); return open(win, w, h, d); }
+  // w x h: the panel's size, or (scales()) any other: buffers of that size on the CRTC's primary plane, scaled to the
+  // panel by the display controller. Where it refuses, back at the panel's size with scales() false.
+  bool reopen(SDL_Window* win, int w, int h) override;
+  bool scales() const override { return scales_; }
   void close() override;
 
   int width() const override { return w_; }
@@ -62,6 +65,7 @@ private:
   };
   bool flip(int i);               // issue the page flip for bufs_[i]; false = driver error
   bool alloc_buf(Buf& b);
+  bool scale_from(int w, int h);  // buffers of w x h on the primary plane, over the whole panel
   void drop_buf(Buf& b);
   // Reads events on the shared DRM fd and routes each to its owning DrmOut
   // (a dual-window layout has one instance per panel). `block` waits for one.
@@ -71,7 +75,9 @@ private:
   int fd_ = -1;                   // SDL's DRM fd; not ours to close
   u32 crtc_ = 0, conn_ = 0;
   int display_ = 0;
-  int w_ = 0, h_ = 0;
+  int w_ = 0, h_ = 0;             // the buffers'
+  int panel_w_ = 0, panel_h_ = 0;
+  bool scales_ = true;            // DS_KMS_SCALE=0, or a plane that does not scale: false
   Buf bufs_[BUFS];
   int nbufs_ = DEFAULT_BUFS;
   bool gpu_writes_ = false;
