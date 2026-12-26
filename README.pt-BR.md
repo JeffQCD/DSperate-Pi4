@@ -70,7 +70,7 @@ sobre os pixels do próprio jogo, sem alisar nada antes.
 | `LCD GRID` | `lcd_grid` | Uma linha escura em volta de cada pixel | 2,7 ms |
 | `DS LITE` | `ds_lite` | Listras vermelhas, verdes e azuis em cada pixel e as cores mais suaves daquela tela | 2,8 ms |
 | `CRT PI` | `crt_pi` | Linhas de TV suaves, no estilo do crt-pi, sem o escurecimento dele | 2,2 ms |
-| `CRT ROYALE` | `crt_royale` | Linhas que engrossam com o brilho, máscara de fósforo e um leve halo, no estilo do crt-royale | 3,1 ms |
+| `CRT ULTRA` | `crt_ultra` | Linhas que engrossam com o brilho, máscara de fósforo e um leve halo, no estilo do crt-royale | 3,1 ms |
 
 Medido no mapa de New Super Mario Bros., a cena mais pesada que testei, com 3D
 em 3x e texturas em 4x: 60 fps com os quatro, sem perder quadro. São desenhados

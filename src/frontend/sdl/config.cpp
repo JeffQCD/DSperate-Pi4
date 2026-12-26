@@ -414,7 +414,7 @@ R"(# DSperate settings. Command-line flags override this file. Two files next
                                 # edges) | strong (flatter slopes too). The 3D keeps its own picture. Or, instead of
                                 # that, the look of a screen over the whole picture: lcd_grid (a dark line round each
                                 # pixel) | ds_lite (its three-colour stripes and its colours; heavier) | crt_pi (a flat
-                                # television's soft lines) | crt_royale (its beams, mask and glow; heavier). It stands
+                                # television's soft lines) | crt_ultra (its beams, mask and glow; heavier). It stands
                                 # in for grid, seam and linear. Vulkan present on Broadcom's V3D (Raspberry Pi 4) alone
 # colour = off                  # colour correction: another screen's colours, on every route to the
                                 # panel. off | nds (the DS Phat, as ROCKNIX's lcd1x-nds-color) |

@@ -1245,7 +1245,7 @@ void take_quit_signals() {
 
 // video.filter_2d as FramePresenter::Params has it.
 ds::u8 filter_2d_of(const std::string& v) {
-  static const char* const names[] = {"off", "light", "strong", "lcd_grid", "ds_lite", "crt_pi", "crt_royale"};
+  static const char* const names[] = {"off", "light", "strong", "lcd_grid", "ds_lite", "crt_pi", "crt_ultra"};
   for (ds::u8 i = 0; i < 7; ++i) if (v == names[i]) return i;
   return 0;
 }
