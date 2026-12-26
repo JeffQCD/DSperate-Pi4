@@ -34,10 +34,11 @@ enum class Dep : u8 {
   Windowed,           // the tier does not own the panel outright
   OneWindow,          // not dual-window: two panels show one screen each, so there is no layout
   Pip,                // the layout is pip
+  Corner,             // pip or side: the small screen sits in a corner
   PipTouchHold,       // Pip, and the inset is not fully opaque (it is a fade timer)
   Dominant,           // the layout is dominant_v or dominant_h
   DominantThreshold,  // Dominant, and dominant_ratio is auto
-  SmallScreen,        // pip or dominant (there is a smaller screen), on a tier with panel effects
+  SmallScreen,        // pip, dominant or side (there is a smaller screen), on a tier with panel effects
   Net,                // the build has the Wi-Fi transports (DSPERATE_NET)
   NetInternet,        // net.mode is internet: the DNS choice means nothing otherwise
   // No network session is up (not just none requested): frameskip, fast

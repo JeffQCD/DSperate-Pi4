@@ -170,7 +170,7 @@ const char* kUsage =
     "                  cheats, screenshots, fast forward, frameskip, panel effects, achievements or\n"
     "                  hotkeys, and the menus without them; the pause menu stays unless ui.pause_menu\n"
     "                  = false. Their settings read as off whatever the files say\n"
-    "  --layout L      vertical (default) | horizontal | single | pip | dominant_v | dominant_h\n"
+    "  --layout L      vertical (default) | horizontal | single | pip | dominant_v | dominant_h | side\n"
     "  --screen S      top (default) or bottom: the screen shown alone, large or dominant\n"
     "  --screen-gap N  pixels between the two screens in the stacked, side-by-side and dominant layouts\n"
     "                  (video.screen_gap; any whole number, a negative one overlaps them; auto pushes\n"
@@ -1267,7 +1267,7 @@ struct VideoSetup {
   int    upper_display = 0, lower_display = 1;   // dual-window: SDL display per physical panel
 };
 
-constexpr const char* kDefaultLayoutCycle = "vertical,horizontal,single,pip,dominant_v,dominant_h";
+constexpr const char* kDefaultLayoutCycle = "vertical,horizontal,single,pip,dominant_v,dominant_h,side";
 
 // "vertical, pip" -> modes in file order, duplicates kept. Unknown name
 // fails the parse. `out` may come back empty; caller decides what that means.
@@ -4070,13 +4070,15 @@ sdl_ready:
         return vs.dual_window ? tr("NOT WITH TWO WINDOWS") : "";
       case ds::sdl::Dep::Pip:
         return pip ? "" : tr("PIP LAYOUT ONLY");
+      case ds::sdl::Dep::Corner:
+        return pip || mode == Disp::Mode::Side ? "" : tr("PIP AND SIDE LAYOUTS ONLY");
       case ds::sdl::Dep::PipTouchHold:
         if (!pip) return tr("PIP LAYOUT ONLY");
         return l.pip_alpha < 1.0 ? "" : tr("ONLY WHEN THE PIP FADES");
       case ds::sdl::Dep::Dominant:
         return dominant ? "" : tr("DOMINANT LAYOUTS ONLY");
       case ds::sdl::Dep::SmallScreen:
-        if (!pip && !dominant) return tr("PIP AND DOMINANT LAYOUTS ONLY");
+        if (!pip && !dominant && mode != Disp::Mode::Side) return tr("PIP AND DOMINANT LAYOUTS ONLY");
         return panel_effects() ? "" : tr("THIS SCREEN SCALES IN HARDWARE");
       case ds::sdl::Dep::DominantThreshold:
         if (!dominant) return tr("DOMINANT LAYOUTS ONLY");
@@ -5789,7 +5791,7 @@ sdl_ready:
         const Disp::Layout& cl = display.current_layout();
         double ratio = 1.0;
         if (!dual_window && cl.mode == Disp::Mode::Pip && cl.primary == 0) ratio = cl.pip;
-        else if (!dual_window && (cl.mode == Disp::Mode::DominantV || cl.mode == Disp::Mode::DominantH) && cl.primary == 0) ratio = display.dominant_ratio();
+        else if (!dual_window && (cl.mode == Disp::Mode::DominantV || cl.mode == Disp::Mode::DominantH || cl.mode == Disp::Mode::Side) && cl.primary == 0) ratio = display.dominant_ratio();
         if (ratio < 1.0) cursor_size *= std::clamp(static_cast<int>(1.0 / ratio + 0.5), 1, 4);
       }
       const bool slot_osd = slot_shown > 0;

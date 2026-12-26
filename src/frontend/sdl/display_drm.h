@@ -38,6 +38,7 @@ public:
   // panel by the display controller. Where it refuses, back at the panel's size with scales() false.
   bool reopen(SDL_Window* win, int w, int h) override;
   bool scales() const override { return scales_; }
+  bool scales_down() const override { return scales_ && down_; }
   void close() override;
 
   int width() const override { return w_; }
@@ -78,6 +79,7 @@ private:
   int w_ = 0, h_ = 0;             // the buffers'
   int panel_w_ = 0, panel_h_ = 0;
   bool scales_ = true;            // DS_KMS_SCALE=0, or a plane that does not scale: false
+  bool down_ = true;              // until the plane refuses a size larger than the panel
   Buf bufs_[BUFS];
   int nbufs_ = DEFAULT_BUFS;
   bool gpu_writes_ = false;

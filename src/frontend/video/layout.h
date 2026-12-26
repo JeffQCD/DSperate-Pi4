@@ -17,7 +17,9 @@ struct Rect { int x = 0, y = 0, w = 0, h = 0; };   // same layout as SDL_Rect
 // stack/row. DominantV/H: primary fitted to width/height, secondary
 // `dominant` times its size. With `dominant_auto`, the primary instead takes
 // the largest whole scale leaving the secondary >= `dominant_min`.
-enum class Mode : u8 { Vertical, Horizontal, Single, Pip, DominantV, DominantH, Count };
+// Side: the primary as large as the output allows and the other, at most half its size, in the room left beside or
+// under it: at the end `corner` names, nothing covered.
+enum class Mode : u8 { Vertical, Horizontal, Single, Pip, DominantV, DominantH, Side, Count };
 enum class Corner : u8 { TopLeft, TopRight, BottomLeft, BottomRight, Count };
 struct Layout {
   Mode   mode = Mode::Vertical;
@@ -43,7 +45,7 @@ enum class IntScale : u8 { Off, Under, Over };
 struct View { int screen; Rect rect; bool direct; bool shown; };
 constexpr int SCREENS = 2;
 
-const char* mode_name(Mode m);      // "vertical" ... "dominant_h"
+const char* mode_name(Mode m);      // "vertical" ... "side"
 bool parse_mode(const std::string& s, Mode& m);
 const char* corner_name(Corner c);  // "tl" "tr" "bl" "br"
 bool parse_corner(const std::string& s, Corner& c);

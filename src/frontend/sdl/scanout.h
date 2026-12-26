@@ -26,6 +26,7 @@ public:
   // True where reopen() may be given a size other than the panel's, which the display controller then scales to the
   // panel as it scans out (DrmOut): what is drawn is smaller, and nobody draws the enlargement.
   virtual bool scales() const { return false; }
+  virtual bool scales_down() const { return false; }   // and from a size larger than the panel
 
   virtual int width() const = 0;
   virtual int height() const = 0;

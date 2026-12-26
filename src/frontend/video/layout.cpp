@@ -8,7 +8,7 @@
 namespace ds::frontend {
 
 namespace {
-const char* const kModeNames[] = {"vertical", "horizontal", "single", "pip", "dominant_v", "dominant_h"};
+const char* const kModeNames[] = {"vertical", "horizontal", "single", "pip", "dominant_v", "dominant_h", "side"};
 const char* const kCornerNames[] = {"tl", "tr", "bl", "br"};
 }
 
@@ -46,6 +46,7 @@ void natural_size(const Layout& l, double scale, int& w, int& h) {
     case Mode::Vertical:   fh = sh * 2; break;
     case Mode::Horizontal: fw = sw * 2; break;
     case Mode::Single: case Mode::Pip: break;
+    case Mode::Side:       fw = sw * 1.5; break;
     case Mode::DominantV:  fh = sh * (1 + (l.dominant_auto ? l.dominant_min : l.dominant)); break;
     case Mode::DominantH:  fw = sw * (1 + (l.dominant_auto ? l.dominant_min : l.dominant)); break;
     case Mode::Count: break;
@@ -143,6 +144,21 @@ void place(const Layout& l, int w, int h, View out[SCREENS], IntScale snap) {
         const double bottom = (h - sh * s) / 2 + sh * s;
         for (int i = 0; i < SCREENS; ++i) { out[i] = View{i, rect(x, bottom - sh * sc[i], sc[i]), true, true}; x += sw * sc[i] + gap; }
       }
+      break;
+    }
+    case Mode::Side: {
+      const bool across = w / sw > h / sh;
+      const double along = across ? w / sw : h / sh, side = across ? h / sh : w / sw;   // in screens
+      const double s = snap_scale(std::min(side, along / (1 + l.dominant_min)), snap);
+      const double room = std::max(along - s, 0.0), s2 = room >= 1.0 ? std::min(snap_scale(std::min(room, s / 2), snap == IntScale::Over ? IntScale::Under : snap), room) : std::min(room, s / 2);
+      const bool right = l.corner == Corner::TopRight || l.corner == Corner::BottomRight;
+      const bool bottom = l.corner == Corner::BottomLeft || l.corner == Corner::BottomRight;
+      const double bw = sw * s, bh = sh * s, iw = sw * s2, ih = sh * s2;
+      const double x0 = across ? (w - bw - iw) / 2 : (w - bw) / 2, y0 = across ? (h - bh) / 2 : (h - bh - ih) / 2;
+      const double bx = across && !right ? x0 + iw : x0, by = !across && !bottom ? y0 + ih : y0;
+      const double ix = across ? (right ? x0 + bw : x0) : (right ? x0 + bw - iw : x0), iy = across ? (bottom ? y0 + bh - ih : y0) : (bottom ? y0 + bh : y0);
+      out[0] = View{p, rect(bx, by, s), true, true};
+      out[1] = View{q, rect(ix, iy, s2), true, true};
       break;
     }
     case Mode::Count: break;

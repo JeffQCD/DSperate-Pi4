@@ -311,8 +311,8 @@ R"(# DSperate settings. Command-line flags override this file. Two files next
 [video]
 # scale = 2                     # window size, in DS pixels
 # fullscreen = false
-# layout = vertical             # vertical | horizontal | single | pip | dominant_v | dominant_h
-# layout_cycle = vertical,horizontal,single,pip,dominant_v,dominant_h   # what the layout hotkeys step through
+# layout = vertical             # vertical | horizontal | single | pip | dominant_v | dominant_h | side
+# layout_cycle = vertical,horizontal,single,pip,dominant_v,dominant_h,side   # what the layout hotkeys step through
 # screen = top                  # top | bottom: the screen shown alone (single), large (pip) or dominant;
                                 # with dual_window, the one on the upper panel
 # pip_corner = br               # tl | tr | bl | br: where the pip inset sits

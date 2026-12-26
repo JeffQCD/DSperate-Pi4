@@ -920,7 +920,12 @@ bool GpuPresent::present(ScanoutOut& out, const u32* const fb[2], const View* vi
       const int lw3 = 128 * static_cast<int>(s2), lh3 = 96 * static_cast<int>(s2);
       const bool ds_whole = r.w % 256 == 0 && r.h % 192 == 0, finer = r.w <= lw3 && r.h <= lh3, multiple = r.w % lw3 == 0 && r.h % lh3 == 0;
       u32 mf = filter & 3u;
-      if (mf != kBilinear) {
+      if (d.v3d) {
+        // Reading every texel a pixel covers took V3D 100 ms a frame. The merge at the layer's scale and the seams over
+        // it (present_v3d.frag KIND 1: a pixel's two nearest texels each way, by their part of it) are the box down to
+        // half the layer's size; only a view at the layer's size or a multiple of it has nothing to filter.
+        if (mf != kBilinear && multiple) mf = kNearest;
+      } else if (mf != kBilinear) {
         if (!ds_whole && r.w >= 256 && r.h >= 192 && (finer || multiple || (s2 & 1))) cover[v] = d.merge_pipeline(false) != VK_NULL_HANDLE;
         else if (finer || multiple || (s2 & 1)) mf = kNearest;
       }

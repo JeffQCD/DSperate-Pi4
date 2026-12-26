@@ -60,7 +60,9 @@ const Choice kAnalog[]   = {{"auto", N_("AUTO")}, {"off", N_("OFF")}, {"left", N
 const Choice kAnalogLayout[] = {{"auto", N_("AUTO")}, {"packed", N_("PACKED")}, {"extended", N_("EXTENDED")}};
 const Choice kLayout[]   = {{"vertical", N_("VERTICAL")}, {"horizontal", N_("HORIZONTAL")}, {"single", N_("SINGLE")},
                             // TRANSLATORS: PIP is picture in picture (the small screen over the large one); DOMINANT V and H, a large screen with a small one under or beside it. Match the CYCLE rows and PIP rows.
-                            {"pip", N_("PIP")}, {"dominant_v", N_("DOMINANT V")}, {"dominant_h", N_("DOMINANT H")}};
+                            {"pip", N_("PIP")}, {"dominant_v", N_("DOMINANT V")}, {"dominant_h", N_("DOMINANT H")},
+                            // TRANSLATORS: a large screen with a small one at its side, covering nothing.
+                            {"side", N_("SIDE")}};
 // Filled by set_ui_languages; a slot with an empty value is never offered.
 // Every slot starts empty rather than null, so nothing can read a null value.
 std::array<Choice, kMaxUiLanguages> kUiLanguages = [] {
@@ -216,13 +218,13 @@ const Setting kVideoSettings[] = {
 };
 
 const Setting kLayoutSettings[] = {
-  pick("video.layout", N_("LAYOUT"), kLayout, 6, "vertical", FlagDeferred, Dep::OneWindow,
+  pick("video.layout", N_("LAYOUT"), kLayout, 7, "vertical", FlagDeferred, Dep::OneWindow,
        N_("HOW THE TWO SCREENS SHARE THE WINDOW")),
   pick("video.screen", N_("MAIN SCREEN"), kScreen, 2, "top", FlagDeferred, Dep::None,
        N_("THE SCREEN SHOWN ALONE, LARGE OR FIRST")),
   number("video.screen_gap", N_("SCREEN GAP"), 0, 128, 4, "0", FlagDeferred, Dep::OneWindow,
          N_("PANEL PIXELS BETWEEN THE TWO SCREENS WHEN THEY ARE STACKED OR SIDE BY SIDE. AUTO PUSHES THEM TO THE EDGES"), "auto", N_("AUTO")),
-  pick("video.pip_corner", N_("PIP CORNER"), kCorner, 4, "br", FlagDeferred, Dep::Pip,
+  pick("video.pip_corner", N_("PIP CORNER"), kCorner, 4, "br", FlagDeferred, Dep::Corner,
        N_("WHERE THE SMALL SCREEN SITS")),
   percent("video.pip_scale", N_("PIP SIZE"), 10, 90, 5, "0.33", FlagDeferred, Dep::Pip,
           N_("HOW BIG THE SMALL SCREEN IS AGAINST THE LARGE ONE")),
@@ -250,6 +252,8 @@ const Setting kLayoutSettings[] = {
         N_("THE LAYOUT HOTKEYS STEP THROUGH THE TICKED LAYOUTS")),
   check("video.layout_cycle.dominant_h", N_("CYCLE DOMINANT H"), "true", FlagLive, Dep::OneWindow,
         N_("THE LAYOUT HOTKEYS STEP THROUGH THE TICKED LAYOUTS. ONE ALWAYS STAYS")),
+  check("video.layout_cycle.side", N_("CYCLE SIDE"), "true", FlagLive, Dep::OneWindow,
+        N_("THE LAYOUT HOTKEYS STEP THROUGH THE TICKED LAYOUTS")),
   end(),
 };
 

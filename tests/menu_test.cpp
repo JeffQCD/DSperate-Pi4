@@ -1249,8 +1249,9 @@ void test_layout_page_rows() {
   const ds::sdl::Setting* t = ds::sdl::kLayoutSettings;
   const int n = ds::sdl::settings_count(t);
   CHECK(!std::strcmp(t[0].key, "video.layout"));
-  CHECK(t[0].type == ds::sdl::Setting::Type::Pick && t[0].nchoices == 6);
+  CHECK(t[0].type == ds::sdl::Setting::Type::Pick && t[0].nchoices == 7);
   CHECK(ds::sdl::display_value(t[0], "dominant_h") == "DOMINANT H");
+  CHECK(ds::sdl::display_value(t[0], "side") == "SIDE");
   const size_t pl = std::strlen(ds::sdl::kLayoutCyclePrefix);
   int boxes = 0;
   for (int i = 0; i < n; ++i)
@@ -1260,7 +1261,7 @@ void test_layout_page_rows() {
       CHECK(ds::sdl::display_value(t[i], "true") == "[X]");
       CHECK(ds::sdl::display_value(t[i], "false") == "[ ]");
     }
-  CHECK(boxes == 6);
+  CHECK(boxes == 7);
   // The host says which values a row may take; refusing "false" is how the
   // real one keeps one layout in the ring.
   struct LastTick final : FakeHost {

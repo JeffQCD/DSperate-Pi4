@@ -108,13 +108,18 @@ int main(int argc, char** argv) {
   // FB_ROT=90|270: one over the other on a panel mounted on its side, at the canvas' size.
   const int rot = std::getenv("FB_ROT") ? std::atoi(std::getenv("FB_ROT")) : 0;
   const int lw = rot ? vw : ow, lh = rot ? vw * 16 / 9 : oh;
-  HeapOut out(rot ? lh : ow, rot ? lw : oh);
+  // FB_LAYOUT=W,H,X0,Y0,W0,X1,Y1,W1: an output of W x H with the screens at those places and that wide (unturned).
+  int fl[8] = {};
+  const char* fe = std::getenv("FB_LAYOUT");
+  const bool own = fe && std::sscanf(fe, "%d,%d,%d,%d,%d,%d,%d,%d", fl, fl + 1, fl + 2, fl + 3, fl + 4, fl + 5, fl + 6, fl + 7) == 8;
+  HeapOut out(own ? fl[0] : rot ? lh : ow, own ? fl[1] : rot ? lw : oh);
   if (!out.ok()) { std::fprintf(stderr, "no dma-heap buffers\n"); return 1; }
   auto gp = GpuPresent::open(out, &why);
   if (!gp) { std::fprintf(stderr, "present: %s\n", why.c_str()); return 1; }
   const GpuPresent::View views[2] = {{0, {0, (oh - vh) / 2, vw, vh}, true, false}, {1, {vw, (oh - vh) / 2, vw, vh}, true, false}};
   const int top = (lh - 2 * vh) / 2;
   const GpuPresent::View tall[2] = {{0, {0, top, vw, vh}, true, false}, {1, {0, top + vh, vw, vh}, true, false}};
+  const GpuPresent::View placed[2] = {{0, {fl[2], fl[3], fl[4], fl[4] * 3 / 4}, true, false}, {1, {fl[5], fl[6], fl[7], fl[7] * 3 / 4}, true, false}};
   std::vector<double> ms;
   int merged = 0, gone = 0;
   using clk = std::chrono::steady_clock;
@@ -137,7 +142,7 @@ int main(int argc, char** argv) {
     }
     if (resolve) nds.gpu.resolve_split3d();
     const u32* fb[2] = {nds.gpu.framebuffer(0), nds.gpu.framebuffer(1)};
-    gp->present(out, fb, rot ? tall : views, 2, rot, lw, lh, 255, SDL_Rect{0, 0, 0, 0}, 256, nullptr, filter, merge.any() ? &merge : nullptr);
+    gp->present(out, fb, own ? placed : rot ? tall : views, 2, own ? 0 : rot, own ? fl[0] : lw, own ? fl[1] : lh, 255, SDL_Rect{0, 0, 0, 0}, 256, nullptr, filter, merge.any() ? &merge : nullptr);
     const auto now = clk::now();
     if (i > 20) ms.push_back(std::chrono::duration<double, std::milli>(now - last).count());
     last = now;

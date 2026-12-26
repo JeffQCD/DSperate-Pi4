@@ -124,10 +124,20 @@ void Display::scale_canvas(int& w, int& h) const {
   int n = SCREENS;
   if (only_screen_ >= 0) { v[0] = frontend::place_single(only_screen_, lw, lh, int_scale_, upper_panel_); n = 1; }
   else place(layout_, lw, lh, v, int_scale_);
-  int vw = 0;
-  for (int i = 0; i < n; ++i) if (v[i].shown) vw = std::max(vw, v[i].rect.w);
-  const int s = static_cast<int>(layer_scale2_), want = vw / 128 / s * s * 128;   // half units of 128 pixels
-  if (want <= 0 || want >= vw) return;
+  int vw = 0, least = 0;
+  for (int i = 0; i < n; ++i) if (v[i].shown) { vw = std::max(vw, v[i].rect.w); least = least ? std::min(least, v[i].rect.w) : v[i].rect.w; }
+  const int s = static_cast<int>(layer_scale2_), full = s * 128;   // the layer's width; the scale is in half units of 128 pixels
+  if (vw <= 0 || full <= 0) return;
+  int want = std::max(1, vw / full) * full;
+  if (want > vw) {
+    // Two screens over one another on a 1080 panel are 720 wide, a 3x layer 768: drawn at the layer's size all the
+    // same and taken down by the display controller. A view much smaller has a smaller layer (gpu3d_scale2_now).
+    if (want * 4 > vw * 5 || !out_->scales_down()) return;
+  } else {
+    // A small second screen keeps a pixel and a half to each of its own, or what the panel gives it if that is less.
+    while (want < vw && static_cast<s64>(least) * want / vw < std::min(384, least)) want += full / 2;
+    if (want >= vw) return;
+  }
   w = (w * want + vw / 2) / vw; h = (h * want + vw / 2) / vw;
 }
 
@@ -151,8 +161,9 @@ bool verbose() { static const bool v = std::getenv("DS_VERBOSE") != nullptr; ret
 } // namespace
 
 double Display::dominant_ratio() const {
-  if (layout_.mode != Mode::DominantV && layout_.mode != Mode::DominantH) return 1.0;
-  if (!layout_.dominant_auto) return layout_.dominant;
+  const bool side = layout_.mode == Mode::Side;
+  if (!side && layout_.mode != Mode::DominantV && layout_.mode != Mode::DominantH) return 1.0;
+  if (!side && !layout_.dominant_auto) return layout_.dominant;
   const int p = layout_.primary, q = 1 - p;
   return views_[p].rect.w > 0 ? static_cast<double>(views_[q].rect.w) / views_[p].rect.w : layout_.dominant_min;
 }

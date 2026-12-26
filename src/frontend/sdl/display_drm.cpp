@@ -192,7 +192,7 @@ bool DrmOut::reopen(SDL_Window* win, int w, int h) {
     return true;
   }
   std::fprintf(stderr, "drm: the display controller does not scale %dx%d to the panel; drawing at its size\n", w, h);
-  scales_ = false;
+  if (w > pw || h > ph) down_ = false; else scales_ = false;
   close();
   return open(win, pw > 0 ? pw : w, ph > 0 ? ph : h, d);
 }
