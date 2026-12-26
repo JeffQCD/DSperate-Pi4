@@ -120,6 +120,11 @@ int main(int argc, char** argv) {
   const int top = (lh - 2 * vh) / 2;
   const GpuPresent::View tall[2] = {{0, {0, top, vw, vh}, true, false}, {1, {0, top + vh, vw, vh}, true, false}};
   const GpuPresent::View placed[2] = {{0, {fl[2], fl[3], fl[4], fl[4] * 3 / 4}, true, false}, {1, {fl[5], fl[6], fl[7], fl[7] * 3 / 4}, true, false}};
+  // FB_PARTS=1: only the screens of FB_LAYOUT go to the panel, each at its own place (Display::split_views).
+  if (own && std::getenv("FB_PARTS") && std::atoi(std::getenv("FB_PARTS"))) {
+    const ScanoutOut::Part q[2] = {{fl[2], fl[3], fl[4], fl[4] * 3 / 4, 0, 0, fl[4], fl[4] * 3 / 4}, {fl[5], fl[6], fl[7], fl[7] * 3 / 4, 0, 0, fl[7], fl[7] * 3 / 4}};
+    gp->set_parts(q, 2);
+  }
   std::vector<double> ms;
   int merged = 0, gone = 0;
   using clk = std::chrono::steady_clock;

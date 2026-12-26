@@ -27,6 +27,7 @@ Like the original, this was written with a lot of AI help.
 | **Textures at up to 4x** | Any game's, with nothing to prepare. Each is redrawn once and kept in memory | menu: `3D TEXTURES` · `gpu3d_textures = 1` |
 | **2D filter** | Smooths the steps of what is not 3D: text, backgrounds, characters. Live, in any game | menu: `2D FILTER` · `filter_2d = off` |
 | **Scaling by the display controller** | The GPU draws a smaller picture and KMS stretches it to the TV | `DS_KMS_SCALE=0` |
+| **Each screen on its own KMS plane** | With screens of different sizes (`side`, `dominant`, `pip`) the GPU draws each at the size that suits it and KMS puts each in its place | `DS_KMS_PARTS=0` |
 | **`SIDE` layout** | The main screen at full height, the other one small beside it, covering nothing | menu: `LAYOUT` · `layout = vertical` |
 | **Per-game settings in sight** | The menu says whether each setting is for all games or only this one, and the top face button moves it | |
 | **Upright menu** | With the game turned for a console held sideways, the menu stays readable | `DS_UI_UPRIGHT=0` |

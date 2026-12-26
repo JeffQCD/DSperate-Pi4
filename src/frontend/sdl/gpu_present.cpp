@@ -311,6 +311,8 @@ struct GpuPresent::Impl {
   VkCommandBuffer cmd[kSlots]{};
   VkFence fence[kSlots]{};
   bool fence_live[kSlots] = {false, false};    // a submit is outstanding on this slot
+  ScanoutOut::Part part[ScanoutOut::PARTS] = {};   // set_parts()
+  int parts = 0;
   int pending_buf = -1;                        // tier buffer of the frame in flight, not yet end_frame()'d
   int pending_slot = -1;
   u64 frame = 0;
@@ -757,6 +759,10 @@ void GpuPresent::set_filter_2d(u32 level) {
   static const bool env = std::getenv("DS_2D_FILTER") != nullptr;   // which then has the say
   if (!env) d_->filter_2d.store(std::min(level, 2u), std::memory_order_relaxed);
 }
+void GpuPresent::set_parts(const ScanoutOut::Part* p, int n) {
+  d_->parts = std::clamp(n, 0, ScanoutOut::PARTS);
+  for (int k = 0; k < d_->parts; ++k) d_->part[k] = p[k];
+}
 bool GpuPresent::filter_2d_supported() const { return d_->v3d; }
 
 bool GpuPresent::present(ScanoutOut& out, const u32* const fb[2], const View* views, int nviews, int rot, int lw, int lh, u8 inset_alpha,
@@ -818,6 +824,10 @@ bool GpuPresent::present(ScanoutOut& out, const u32* const fb[2], const View* vi
     const u64 colour_h = kh;
     const u32 frame_meta[8] = {static_cast<u32>(nviews), static_cast<u32>(rot), static_cast<u32>(lw), static_cast<u32>(lh), inset_alpha, grid, filter | (d.filter_2d.load(std::memory_order_relaxed) << 8), colour ? 1u : 0u};
     mix(frame_meta, 8);
+    for (int k = 0; k < d.parts; ++k) {
+      static_assert(sizeof(ScanoutOut::Part) == 8 * sizeof(u32));
+      mix(&d.part[k], 8);
+    }
     for (int v = 0; v < nviews; ++v) {
       const int k = views[v].screen & 1;
       const u32 meta[8] = {static_cast<u32>(views[v].screen), static_cast<u32>(views[v].rect.x), static_cast<u32>(views[v].rect.y), static_cast<u32>(views[v].rect.w), static_cast<u32>(views[v].rect.h),
@@ -874,6 +884,7 @@ bool GpuPresent::present(ScanoutOut& out, const u32* const fb[2], const View* vi
   if (!px) return false;
   u64 t2 = now(); d.t_begin += t2 - t1;
   const int buf = out.current();
+  out.set_parts(d.part, d.parts);
   if (buf < 0 || buf >= d.nbufs) { out.end_frame(); return false; }
   const int slot = static_cast<int>(d.frame % kSlots);
   if (d.fence_live[slot]) { a.vkWaitForFences(d.vk->dev, 1, &d.fence[slot], VK_TRUE, ~0ull); d.fence_live[slot] = false; }
@@ -988,7 +999,7 @@ bool GpuPresent::present(ScanoutOut& out, const u32* const fb[2], const View* vi
     const SDL_Rect& r = views[v].rect;
     const int scr = views[v].screen & 1;
     if (!views[v].shown || views[v].plain || r.w <= 256 || r.h <= 192) continue;
-    const u32 s2 = merging[scr] ? std::clamp(merge->s[scr].scale2, 6u, 8u) : r.w < 384 || r.h < 288 ? 4u : 6u;
+    const u32 s2 = merging[scr] ? std::clamp(merge->s[scr].scale2, 6u, 8u) : r.w < 384 || r.h < 288 || (r.w == 512 && r.h == 384) ? 4u : 6u;
     if (d.ensure_pre(s2) && d.ensure_pre(Impl::kCorners) && d.filter_2d_pipeline(0)) smooth2[scr] = s2;
   }
   for (int v = 0; v < std::min(nviews, 2); ++v) {
@@ -1194,7 +1205,19 @@ bool GpuPresent::present(ScanoutOut& out, const u32* const fb[2], const View* vi
   // Cleared to black (the letterbox) in the tile; nothing is loaded.
   VkClearValue black{};
   VkRenderPassBeginInfo rb{}; rb.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO; rb.renderPass = d.rp; rb.framebuffer = d.bufs[buf].fb;
-  rb.renderArea = {{0, 0}, {d.w, d.h}}; rb.clearValueCount = 1; rb.pClearValues = &black;
+  rb.renderArea = {{0, 0}, {d.w, d.h}};
+  if (d.parts) {
+    // Only the tiles of the parts are drawn and stored (whole tiles: a clear of part of one would load it first).
+    int x0 = static_cast<int>(d.w), y0 = static_cast<int>(d.h), x1 = 0, y1 = 0;
+    for (int k = 0; k < d.parts; ++k) {
+      const ScanoutOut::Part& q = d.part[k];
+      x0 = std::min(x0, q.sx); y0 = std::min(y0, q.sy); x1 = std::max(x1, q.sx + q.sw); y1 = std::max(y1, q.sy + q.sh);
+    }
+    x0 = std::max(x0, 0) & ~63; y0 = std::max(y0, 0) & ~63;
+    x1 = std::min((x1 + 63) & ~63, static_cast<int>(d.w)); y1 = std::min((y1 + 63) & ~63, static_cast<int>(d.h));
+    if (x1 > x0 && y1 > y0) rb.renderArea = {{x0, y0}, {static_cast<u32>(x1 - x0), static_cast<u32>(y1 - y0)}};
+  }
+  rb.clearValueCount = 1; rb.pClearValues = &black;
   a.vkCmdBeginRenderPass(cb, &rb, VK_SUBPASS_CONTENTS_INLINE);
   const VkViewport vp{0, 0, static_cast<float>(d.w), static_cast<float>(d.h), 0, 1};
   const VkRect2D sc{{0, 0}, {d.w, d.h}};

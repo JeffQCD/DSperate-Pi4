@@ -62,6 +62,9 @@ public:
   // is then drawn first at 3x (or its 3D layer's scale, if more), 2D and 3D, and the view takes that picture.
   // On Broadcom's V3D alone; elsewhere it does nothing.
   void set_filter_2d(u32 level);
+  // The coming frame's views go to the panel each at its own place (ScanoutOut::set_parts), and the rest of the
+  // buffer is not shown nor drawn. n 0: the buffer is the panel's picture.
+  void set_parts(const ScanoutOut::Part* p, int n);
   bool filter_2d_supported() const;
   // Canvas for the frontend's overlays (OSD, pause menu, notices) for the
   // coming frame: `lw`x`lh`, pitch `lw`, 0xAARRGGBB, alpha honoured,

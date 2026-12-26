@@ -27,6 +27,7 @@ Assim como o original, foi escrito com muita ajuda de IA.
 | **Texturas em até 4x** | De qualquer jogo, sem preparar nada. Cada uma é ampliada uma vez e fica na memória | menu: `3D TEXTURES` · `gpu3d_textures = 1` |
 | **Filtro 2D** | Alisa o serrilhado do que não é 3D: textos, cenários, personagens. Em tempo real, em qualquer jogo | menu: `2D FILTER` · `filter_2d = off` |
 | **Ampliação pelo controlador de vídeo** | A GPU desenha uma imagem menor e o KMS estica até o tamanho da TV | `DS_KMS_SCALE=0` |
+| **Cada tela em seu plano do KMS** | Com telas de tamanhos diferentes (`side`, `dominant`, `pip`), a GPU desenha cada uma no tamanho que rende melhor e o KMS põe cada uma no lugar | `DS_KMS_PARTS=0` |
 | **Layout `SIDE`** | Tela principal na altura toda e a outra pequena ao lado, sem cobrir nada | menu: `LAYOUT` · `layout = vertical` |
 | **Ajuste por jogo à vista** | O menu diz se cada opção vale para todos os jogos ou só para este, e o botão de cima do controle troca | |
 | **Menu em pé** | Com o jogo girado, para quem segura o DS de lado, o menu continua legível | `DS_UI_UPRIGHT=0` |

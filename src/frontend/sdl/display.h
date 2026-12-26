@@ -353,6 +353,7 @@ private:
   // the overlay's rect) so it can be presented on another.
   struct GpuFrame { FramePresenter* p = nullptr; FramePresenter::View v[SCREENS]; int n = 0; FramePresenter::Params params; };
   bool prepare_gpu(GpuFrame& f);        // false: nothing to present (the presenter was lost)
+  void split_views(GpuFrame& f) const;  // each screen at its own size, placed by the display controller
   void draw_gpu(const u32* const fb[SCREENS], const Merge3D* merge);
   mutable u64       job_ = 0;             // present thread ticket of this window's last frame; 0 once waited for
   void sync() const;                    // wait for it

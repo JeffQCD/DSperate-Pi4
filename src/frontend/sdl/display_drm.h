@@ -15,6 +15,7 @@
 #include "core/types.h"
 #include "scanout.h"
 
+#include <atomic>
 #include <cstddef>
 
 namespace ds::sdl {
@@ -41,6 +42,9 @@ public:
   bool scales_down() const override { return scales_ && down_; }
   void close() override;
 
+  bool takes_parts() const override { return parts_ok_; }
+  void set_parts(const Part* p, int n) override;
+
   int width() const override { return w_; }
   int height() const override { return h_; }
   int bufs() const override { return nbufs_; }
@@ -63,11 +67,17 @@ private:
     u32 handle = 0;               // GEM handle from the PRIME import
     u32 fb = 0;                   // DRM framebuffer id
     bool busy = false;            // on screen, flip pending, or queued
+    Part part[PARTS] = {};
+    int parts = 0;                // 0: the whole buffer over the panel
   };
   bool flip(int i);               // issue the page flip for bufs_[i]; false = driver error
   bool alloc_buf(Buf& b);
   bool scale_from(int w, int h);  // buffers of w x h on the primary plane, over the whole panel
   void drop_buf(Buf& b);
+  // Two planes of the CRTC changed as one (an atomic commit), each with a part of the buffer.
+  struct Plane { u32 id = 0, fb = 0, crtc = 0, src[4] = {}, dst[4] = {}; };   // property ids
+  bool find_planes(u32 crtc_bit); // plane_[0] the primary, [1] a free overlay; false: no parts
+  bool commit(int i);             // flip() with parts, and the first flips without after one with
   // Reads events on the shared DRM fd and routes each to its owning DrmOut
   // (a dual-window layout has one instance per panel). `block` waits for one.
   static bool pump(int fd, bool block);
@@ -82,6 +92,11 @@ private:
   bool down_ = true;              // until the plane refuses a size larger than the panel
   Buf bufs_[BUFS];
   int nbufs_ = DEFAULT_BUFS;
+  Plane plane_[PARTS];
+  std::atomic<bool> parts_ok_{false};         // DS_KMS_PARTS=0, no atomic driver, no plane to spare or a commit refused: false
+  bool whole_again(int i);
+  bool parts_refused_ = false, parts_said_ = false, parts_flip_ = false;
+  int parts_on_ = 0;              // how the last commit left the planes: 0 the whole buffer on the primary
   bool gpu_writes_ = false;
   int cur_ = -1;                  // buffer handed out by begin_frame()
   int on_screen_ = -1;            // buffer the CRTC is scanning out

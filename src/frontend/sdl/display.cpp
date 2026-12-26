@@ -547,9 +547,56 @@ bool Display::prepare_gpu(GpuFrame& f) {
   p.colour = colour_;
   p.drawn = frontend::Rect{canvas_drawn_.x, canvas_drawn_.y, canvas_drawn_.w, canvas_drawn_.h};
   p.grid = grid_strength_ > 0.0 ? static_cast<u32>(std::lround((1.0 - grid_strength_) * 256.0)) : 256u;
+  if (p.drawn.w <= 0 || p.drawn.h <= 0) split_views(f);
   canvas_drawn_ = SDL_Rect{0, 0, 0, 0};
   f.p = gpu_.get();
   return true;
+}
+
+// Two screens of different sizes are one picture for the GPU, drawn at a size between what each would need and
+// enlarged as a whole. Where the display controller places each on its own, the large one is drawn at its 3D layer's
+// size and the small one at a whole multiple of the DS's that is about its own; nothing is drawn around them.
+// Not with something of the frontend's over them (a menu, a notice), which is laid out on the whole picture.
+void Display::split_views(GpuFrame& f) const {
+  FramePresenter::Params& p = f.params;
+  p.parts = 0;
+  if (!out_ || !out_->takes_parts() || src_gpu_ || f.n != 2 || !f.v[0].shown || !f.v[1].shown) return;
+  int pw = 0, ph = 0;
+  SDL_GetWindowSize(win_, &pw, &ph);
+  if (turned_) std::swap(pw, ph);
+  const int plw = rotated() ? ph : pw, plh = rotated() ? pw : ph;
+  View on[SCREENS] = {};
+  place(layout_, plw, plh, on, int_scale_);
+  const int full = 128 * static_cast<int>(layer_scale2_);
+  if (full < 768) return;   // no layer finer than the panel's scale to gain by
+  frontend::Rect at[2];
+  s64 drawn = 0;
+  for (int i = 0; i < 2; ++i) {
+    if (on[i].screen != f.v[i].screen || !on[i].shown || on[i].rect.w < 256 || on[i].rect.h < 192) return;
+    if ((f.v[i].blends && p.inset_alpha < 255) || (f.v[i].grid && p.grid < 256)) return;
+    const int w = on[i].rect.w;
+    const int want = w * 10 >= full * 9 ? full : w > 576 ? 768 : w > 288 ? 512 : 256;
+    at[i] = frontend::Rect{0, 0, want, want * 3 / 4};
+    drawn += static_cast<s64>(want) * want * 3 / 4;
+  }
+  if (drawn * 5 > static_cast<s64>(p.lw) * p.lh * 4) return;   // little to gain
+  if (at[0].w + at[1].w <= p.lw && std::max(at[0].h, at[1].h) <= p.lh) at[1].x = at[0].w;
+  else if (at[0].h + at[1].h <= p.lh && std::max(at[0].w, at[1].w) <= p.lw) at[1].y = at[0].h;
+  else return;
+  const auto turn = [this](const frontend::Rect& r, int lw, int lh) {
+    switch (rot_) {
+      case 90:  return frontend::Rect{lh - r.y - r.h, r.x, r.h, r.w};
+      case 180: return frontend::Rect{lw - r.x - r.w, lh - r.y - r.h, r.w, r.h};
+      case 270: return frontend::Rect{r.y, lw - r.x - r.w, r.h, r.w};
+      default:  return r;
+    }
+  };
+  for (int i = 0; i < 2; ++i) {
+    f.v[i].rect = at[i];
+    const frontend::Rect s = turn(at[i], p.lw, p.lh), d = turn(on[i].rect, plw, plh);
+    p.part[i] = ScanoutOut::Part{s.x, s.y, s.w, s.h, d.x, d.y, d.w, d.h};
+  }
+  p.parts = 2;
 }
 
 bool Display::merge3d_ok() const { return merge3d_block() == MergeBlock::None; }

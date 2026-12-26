@@ -3,6 +3,7 @@
 #pragma once
 #include "core/types.h"
 #include "frontend/video/layout.h"
+#include "frontend/sdl/scanout.h"
 
 #include <cstring>
 #include <memory>
@@ -14,8 +15,6 @@ namespace ds::gpu::kern { struct ColourLut; }
 namespace ds::gpu { class Raster3D; struct LayerJobs; }
 
 namespace ds::sdl {
-
-class ScanoutOut;
 
 // The 3D merge (core/gpu/split3d.h): a screen's frame was composed without
 // a 3D layer, and the presenter puts it in from the GPU raster's own image,
@@ -65,6 +64,10 @@ public:
     u8 seam_blend = 0;           // video.seam: 1 blend, 2 blend in linear light
     u8 filter_2d = 0;            // video.filter_2d: 1 light, 2 strong (a presenter that has it: filter_2d())
     Merge3D merge;               // the 3D merge (a nearest view)
+    // The rects (in lw x lh, a corner of the output) are shown each at its own place on the panel by the sink
+    // (ScanoutOut::set_parts); 0: the output is the panel's picture.
+    ScanoutOut::Part part[ScanoutOut::PARTS];
+    int parts = 0;
     // Colour correction to apply to the frames as they are uploaded
     // (kern::colour_correct on the present thread); null: the frames
     // are shown as they are, corrected by the core or not at all.
