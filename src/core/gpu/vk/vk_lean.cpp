@@ -100,6 +100,8 @@ struct Lean::Impl {
   std::vector<GpuVert> host_verts;
   GpuPost host_post{};
   Buffer polys[kSlots], verts[kSlots], post[kSlots], texels, out[kSlots];
+  std::vector<u32> cpu[kSlots];   // out[] copied to cached memory, where the device's own is not (Device::cpu_read_cached); empty elsewhere
+  bool cpu_ok[kSlots] = {};       // cpu[] holds the slot's finished record
   Buffer fine[kSlots];   // DS_LEAN_FINE=1 above 1x (debug): the whole record read back as well, for comparisons at the raster's own scale
   u32 tex_flushed = 0;   // arena words already flushed to the GPU
   VkBufferView texel_view = VK_NULL_HANDLE;
@@ -435,7 +437,7 @@ u32 Lean::scale2() const { return d_->scale2; }
 // readback memory's caching, frameskip, the handed frame, early engine A or line lag.
 bool Lean::merge_at_1x() const { return d_->dev->limits().vendor_id == 0x1010u; }
 const u32* Lean::fine_for(const u32* o) const {
-  for (u32 i = 0; i < Impl::kSlots; ++i) if (o == d_->out[i].ptr) return static_cast<const u32*>(d_->fine[i].ptr);
+  for (u32 i = 0; i < Impl::kSlots; ++i) if (o == d_->out[i].ptr || (!d_->cpu[i].empty() && o == d_->cpu[i].data())) return static_cast<const u32*>(d_->fine[i].ptr);
   return nullptr;
 }
 GpuPoly* Lean::poly_buffer() { return d_->host_polys.data(); }
@@ -505,6 +507,7 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
     d.post[i] = dev.alloc(sizeof(GpuPost), Access::CpuWrite);
     d.out[i] = dev.alloc(sizeof(u32) * (d.down ? 256u * 192u : W * H), Access::CpuRead);
     if (!d.polys[i] || !d.verts[i] || !d.post[i] || !d.out[i]) return fail("buffer allocation");
+    if (!dev.cpu_read_cached()) d.cpu[i].resize(d.out[i].size / sizeof(u32));
     static const bool want_fine = std::getenv("DS_LEAN_FINE") && std::atoi(std::getenv("DS_LEAN_FINE")) != 0;
     if (d.down && want_fine && !(d.fine[i] = dev.alloc(sizeof(u32) * W * H, Access::CpuRead))) return fail("buffer allocation");
   }
@@ -1884,6 +1887,7 @@ static void finish_slot(Lean::Impl& d, u32 slot) {
     }
   }
   d.dev->invalidate(d.out[slot], 0, sizeof(u32) * (d.down ? 256u * 192u : W * H));
+  d.cpu_ok[slot] = false;
   if (d.fine[slot]) d.dev->invalidate(d.fine[slot], 0, sizeof(u32) * W * H);
   d.valid[slot] = true;
   if (d.timing) {
@@ -1935,6 +1939,7 @@ static void record_now(Lean::Impl& d, u32 slot) {
   tl::ev("R_rec", slot);
   a.vkWaitForFences(d.vk->dev, 1, &d.fence_rec, VK_TRUE, ~0ull);
   d.dev->invalidate(d.out[slot], 0, sizeof(u32) * 256u * 192u);
+  d.cpu_ok[slot] = false;
   d.rec_ok[slot] = true;
   ++d.st.rec_late;
 }
@@ -1942,6 +1947,11 @@ static void record_now(Lean::Impl& d, u32 slot) {
 static const u32* record_of(Lean::Impl& d, u32 slot) {
   d.rec_keep = 8;
   if (d.lazy_rec && !d.rec_ok[slot]) record_now(d, slot);
+  if (!d.cpu[slot].empty()) {
+    // One linear copy, on the first read of the frame: the compositor reads a row several times over.
+    if (!d.cpu_ok[slot]) { std::memcpy(d.cpu[slot].data(), d.out[slot].ptr, d.cpu[slot].size() * sizeof(u32)); d.cpu_ok[slot] = true; }
+    return d.cpu[slot].data();
+  }
   return static_cast<const u32*>(d.out[slot].ptr);
 }
 

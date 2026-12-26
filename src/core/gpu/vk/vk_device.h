@@ -21,6 +21,7 @@ struct DeviceInternal;   // vk_internal.h; the backend's view of this context
 // Both are DEVICE_LOCAL on a unified part; the difference is the CPU mapping's cacheability.
 enum class Access {
   CpuRead,    // DEVICE_LOCAL | HOST_VISIBLE | HOST_CACHED, near-malloc CPU reads. Needs invalidate() before reading. What the 2D compositor's 3D layer must be.
+              // A driver with no cached type (Broadcom's V3D, the Pi 4) gives a coherent one: see cpu_read_cached().
   CpuWrite,   // DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT, typically write-combine (slow CPU reads). Write-only buffers.
 };
 
@@ -68,6 +69,10 @@ public:
   // Allocate and map. Returns an empty Buffer on failure.
   Buffer alloc(size_t size, Access access);
   void   free(Buffer& b);
+
+  // False where CpuRead memory is write-combined (no HOST_CACHED type): copy a buffer out once with one linear
+  // memcpy and read the copy, never the mapping itself.
+  bool cpu_read_cached() const;
 
   // Makes GPU writes visible to a CPU read of a CpuRead buffer. Pass the
   // range actually read, not the whole allocation.
