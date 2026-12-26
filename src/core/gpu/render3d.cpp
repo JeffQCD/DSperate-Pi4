@@ -3520,21 +3520,29 @@ void Renderer3D::tex_begin() {
   tex_made_seen_.store(tex_up_->made(), std::memory_order_relaxed);
 }
 // The texture at 1 << `level` times its size, in the arena at *off; null: not yet, or not this one.
-const UpTexture* Renderer3D::tex_larger(GpuResident& res, const TextureCache::Ref& r, u32 level, u32 fmt, u32 w, u32 h, u32* arena, u32 cap, u32* off) {
+const UpTexture* Renderer3D::tex_larger(GpuResident& res, const TextureCache::Ref& r, u32 level, u32 fmt, u32 w, u32 h, const TexCell* cell, u32* arena, u32 cap, u32* off) {
   if (w * h > TexUpscaler::MAX_TEXELS || w * h != r.words) return nullptr;
   if (res.up_version != r.version) {   // new contents
     res.up_version = r.version; res.up_key = 0;
     for (GpuResident::Up& u : res.up) u = GpuResident::Up{};
+    res.cells.clear();
     if (tex_churn_.size() > 4096) tex_churn_.clear();   // ids the cache has long let go
     const TexChurn& c = tex_churn_[r.id];
     if (c.made <= 24 || c.made <= 2 * c.known) res.up_key = TexUpscaler::key(r.texels, w, h) | 1;   // else one the game draws into: always new, so left as it is
   }
   if (!res.up_key) return nullptr;
-  GpuResident::Up& u = res.up[level - 1];
+  GpuResident::Up& u = cell ? res.cells[u64{cell->s} | u64{cell->t} << 12 | u64{cell->w} << 24 | u64{cell->h} << 36 | u64{level} << 48] : res.up[level - 1];
   if (!u.t && (!u.asked || u.made != tex_up_->made())) {
     bool fresh = false;
     u.made = tex_up_->made();
-    u.t = tex_up_->get(res.up_key, r.texels, w, h, level, fmt == 1 || fmt == 6, &fresh);
+    const u32* from = r.texels;
+    if (cell) {
+      tex_cell_.resize(size_t{cell->w} * cell->h);
+      for (u32 y = 0; y < cell->h; ++y) std::memcpy(&tex_cell_[size_t{y} * cell->w], r.texels + size_t{cell->t + y} * w + cell->s, cell->w * sizeof(u32));
+      from = tex_cell_.data(); w = cell->w; h = cell->h;
+    }
+    if (!u.key) u.key = cell ? TexUpscaler::key(from, w, h) | 1 : res.up_key;
+    u.t = tex_up_->get(u.key, from, w, h, level, fmt == 1 || fmt == 6, &fresh);
     if (!u.asked) { TexChurn& c = tex_churn_[r.id]; ++(fresh ? c.made : c.known); u.asked = true; }
   }
   if (!u.t) return nullptr;
@@ -3551,6 +3559,21 @@ const UpTexture* Renderer3D::tex_larger(GpuResident& res, const TextureCache::Re
   }
   *off = u.off;
   return u.t.get();
+}
+// A rectangle of the screen that shows a rectangle of the texture, not all of it: what a game draws its 2D from (the
+// Castlevanias' menus and rooms, text).
+bool Renderer3D::tex_cell(const vk::GpuPoly& o, const vk::GpuVert* v, TexCell* c) {
+  if (o.nverts != 4 || v[1].w != v[0].w || v[2].w != v[0].w || v[3].w != v[0].w) return false;
+  const auto rect = [](s32 ax, s32 ay, s32 bx, s32 by, s32 cx, s32 cy, s32 dx, s32 dy) {
+    return (ay == by && bx == cx && cy == dy && dx == ax) || (ax == bx && by == cy && cx == dx && dy == ay);
+  };
+  if (!rect(v[0].fx, v[0].fy, v[1].fx, v[1].fy, v[2].fx, v[2].fy, v[3].fx, v[3].fy) || !rect(v[0].s, v[0].t, v[1].s, v[1].t, v[2].s, v[2].t, v[3].s, v[3].t)) return false;
+  // A sixteenth of a texel either way is not another texel: a mirrored one is given from -1 to 2047, say, for 0 to 2048.
+  const s32 s0 = (std::min(v[0].s, v[2].s) + 1) >> 4, s1 = (std::max(v[0].s, v[2].s) + 14) >> 4;
+  const s32 t0 = (std::min(v[0].t, v[2].t) + 1) >> 4, t1 = (std::max(v[0].t, v[2].t) + 14) >> 4;
+  if (s0 < 0 || t0 < 0 || s1 <= s0 || t1 <= t0 || s1 > static_cast<s32>(o.tex_w) || t1 > static_cast<s32>(o.tex_h)) return false;
+  *c = TexCell{static_cast<u32>(s0), static_cast<u32>(t0), static_cast<u32>(s1 - s0), static_cast<u32>(t1 - t0)};
+  return c->w != o.tex_w || c->h != o.tex_h;
 }
 // How much finer than the game's a texture is seen on a polygon: the level whose texels are about the raster's pixels,
 // or larger. One farther off reads the game's own, which is to the finer ones what a mipmap is.
@@ -3651,16 +3674,24 @@ bool Renderer3D::gpu_submit(const Gpu3D& gx, const Polygon* const* polys, u32 np
         gpu_arena_top_ += r.words;
       }
       o.tex_offset = res.off; o.tex_w = static_cast<u32>(sh.width); o.tex_h = static_cast<u32>(sh.height); o.flags |= DS_PF_TEXTURED;
+      bool tex_part = false;
       if (u32 level = tex_level_ ? gpu_texture_level(o, gv + o.first_vert, lean_->scale2(), tex_level_) : 0; level) {
         u32 off = 0;
-        const UpTexture* const up = tex_larger(res, r, level, fmt, o.tex_w, o.tex_h, tex, texcap, &off);
+        TexCell cell;
+        const bool part = tex_cell(o, gv + o.first_vert, &cell);
+        const UpTexture* const up = tex_larger(res, r, level, fmt, o.tex_w, o.tex_h, part ? &cell : nullptr, tex, texcap, &off);
+        if (up && part) {   // from here on the polygon's texture is the cell
+          for (u32 j = 0; j < 4; ++j) { GpuVert& d = gv[o.first_vert + j]; d.s -= static_cast<s32>(cell.s * 16); d.t -= static_cast<s32>(cell.t * 16); }
+          o.tex_w = cell.w; o.tex_h = cell.h; o.texparam &= ~0xF0000u;
+        }
+        tex_part = up && part;
         if (up) {
           o.tex_offset = off; o.flags |= level > 1 ? DS_PF_TEX4X : DS_PF_TEX2X;
           r.transparent = up->transparent; r.alpha_grid = up->alpha_grid; r.grid31 = up->grid31; r.grid_part = up->grid_part;   // where it cuts out and where it does not
         }
       }
       const bool may_alpha = (p.texparam & (1u << 29)) || fmt == 5 || fmt == 7 || fmt == 1 || fmt == 6;
-      if (may_alpha && sc_buf) {   // drawn over what its texture has in it alone; nothing at all: not in the list
+      if (may_alpha && sc_buf && !tex_part) {   // drawn over what its texture has in it alone; nothing at all: not in the list
         s32 rect[4];
         const u32 how = gpu_tex_clip(r, o, gv + o.first_vert, rect);
         if (!how && !poly_dump()) { nv = o.first_vert; continue; }   // (kept under DS_R3D_POLYDUMP: the index is the list's)

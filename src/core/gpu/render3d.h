@@ -481,7 +481,8 @@ private:
     // The same texture larger, by level (twice, four times): `up` is, or is asked for, of up_version's contents, and
     // where it is in the arena (~0: nowhere yet), all of it once up_done words are its size.
     u32 up_version = 0; u64 up_key = 0;
-    struct Up { u32 off = ~0u, done = 0, made = 0; bool asked = false; std::shared_ptr<const UpTexture> t; } up[2];
+    struct Up { u32 off = ~0u, done = 0, made = 0; bool asked = false; u64 key = 0; std::shared_ptr<const UpTexture> t; } up[2];
+    std::unordered_map<u64, Up> cells;   // the same of a part of it, made alone (TexCell), by place and level
   };
   std::unordered_map<u32, GpuResident> gpu_resident_;   // decoded texture (cache id) -> arena offset
   u32 gpu_arena_top_ = 0;
@@ -498,7 +499,12 @@ private:
   u32 tex_budget_ = 0;                   // words the frame may still copy
   bool tex_stale() const;                // the picture drawn last would be drawn otherwise now
   void tex_begin();
-  const UpTexture* tex_larger(GpuResident& res, const TextureCache::Ref& r, u32 level, u32 fmt, u32 w, u32 h, u32* arena, u32 cap, u32* off);
+  // The part of a texture a flat tile shows. Made larger alone: beside it in the texture lies another tile, which it
+  // must not take colour from or be cut to.
+  struct TexCell { u32 s = 0, t = 0, w = 0, h = 0; };
+  std::vector<u32> tex_cell_;            // one being copied out
+  static bool tex_cell(const vk::GpuPoly& o, const vk::GpuVert* v, TexCell* c);
+  const UpTexture* tex_larger(GpuResident& res, const TextureCache::Ref& r, u32 level, u32 fmt, u32 w, u32 h, const TexCell* cell, u32* arena, u32 cap, u32* off);
   bool gpu_arena_reset_ = false;   // gpu_submit refused the frame because the arena was full, and emptied it: the caller submits again
   bool gpu_submit(const Gpu3D& gx, const Polygon* const* polys, u32 npoly);   // false: draw on the CPU instead
   // A stream frame (Gpu3D::render_stream): the vertex stage on the submit thread.

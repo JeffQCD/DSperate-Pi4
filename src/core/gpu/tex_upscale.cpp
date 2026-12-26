@@ -112,6 +112,13 @@ std::shared_ptr<const UpTexture> TexUpscaler::make(const u32* t, u32 w, u32 h, u
     w *= 2; h *= 2;
   }
   const u32* const o = up->texels.data();
+  if (w < 8 || h < 8 || (w & (w - 1)) || (h & (h - 1))) {   // a cell of any size: the grids say all or nothing
+    bool none = false, full = false, part = false;
+    for (const u32 v : up->texels) { const u32 a = (v >> 16) & 31u; none |= a == 0; full |= a == 31; part |= a != 0 && a != 31; }
+    up->transparent = none; up->alpha_grid = none ? ~u64{0} : 0;
+    if (split_alpha) { up->grid31 = full ? ~u64{0} : 0; up->grid_part = part ? ~u64{0} : 0; }
+    return up;
+  }
   up->alpha_grid = alpha_grid_of(o, w, h);
   up->transparent = up->alpha_grid != 0;
   if (split_alpha) { up->grid31 = alpha_grid_of(o, w, h, 31, 31); up->grid_part = alpha_grid_of(o, w, h, 1, 30); }
