@@ -155,13 +155,15 @@ struct GpuPresent::Impl {
   // A view that filters (bilinear, blended seams) filters this image, the picture with its 3D in: `view_srgb`
   // for the seams blended in linear light (decoded before the sampler weighs).
   struct Pre { VkImage img = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE, view_srgb = VK_NULL_HANDLE; VkFramebuffer fb = VK_NULL_HANDLE; };
-  Pre pre[kSlots][2];
-  u32 pre_scale = 0;
+  // A set per scale, each kept: two screens of one frame can have layers of two scales (Mario Kart DS going into a
+  // race: one at 3x, one the raster drew at half that), and the frame in flight or being recorded reads the others.
+  struct PreSet { Pre at[kSlots][2]; };
+  std::unordered_map<u32, PreSet> pre;
   VkRenderPass rp_pre = VK_NULL_HANDLE;
   bool pre_failed = false;
   u64 pre_frames = 0;
-  void drop_pre() {
-    for (auto& s : pre) for (Pre& p : s) {
+  void drop_pre(PreSet& set) {
+    for (auto& s : set.at) for (Pre& p : s) {
       if (p.fb) a->vkDestroyFramebuffer(vk->dev, p.fb, nullptr);
       if (p.view) a->vkDestroyImageView(vk->dev, p.view, nullptr);
       if (p.view_srgb) a->vkDestroyImageView(vk->dev, p.view_srgb, nullptr);
@@ -169,15 +171,13 @@ struct GpuPresent::Impl {
       if (p.mem) a->vkFreeMemory(vk->dev, p.mem, nullptr);
       p = Pre{};
     }
-    pre_scale = 0;
   }
-  // The images at `scale2` (half units), made on first use and again when the raster's scale changes (frames in flight first).
+  // The images at `scale2` (half units), made on first use: 7 MB at 3x.
   bool ensure_pre(u32 scale2) {
+    if (pre.count(scale2)) return true;
     if (pre_failed) return false;
-    if (pre_scale == scale2) return true;
-    for (int s = 0; s < kSlots; ++s) if (fence_live[s]) a->vkWaitForFences(vk->dev, 1, &fence[s], VK_TRUE, ~0ull);
-    drop_pre();
-    auto fail = [&](const char* what) { std::fprintf(stderr, "gpu present: the 3D merge at the layer's scale is off (%s)\n", what); drop_pre(); pre_failed = true; return false; };
+    PreSet set;
+    auto fail = [&](const char* what) { std::fprintf(stderr, "gpu present: the 3D merge at the layer's scale is off (%s)\n", what); drop_pre(set); pre_failed = true; return false; };
     if (!rp_pre) {
       VkAttachmentDescription at{}; at.format = VK_FORMAT_R8G8B8A8_UNORM; at.samples = VK_SAMPLE_COUNT_1_BIT;
       at.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; at.storeOp = VK_ATTACHMENT_STORE_OP_STORE;   // the quad covers it
@@ -196,7 +196,7 @@ struct GpuPresent::Impl {
       rci.subpassCount = 1; rci.pSubpasses = &sp; rci.dependencyCount = 2; rci.pDependencies = dep;
       if (a->vkCreateRenderPass(vk->dev, &rci, nullptr, &rp_pre) != VK_SUCCESS) { rp_pre = VK_NULL_HANDLE; return fail("render pass"); }
     }
-    for (auto& s : pre) for (Pre& p : s) {
+    for (auto& s : set.at) for (Pre& p : s) {
       VkImageCreateInfo ii{}; ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO; ii.imageType = VK_IMAGE_TYPE_2D; ii.format = VK_FORMAT_R8G8B8A8_UNORM;
       ii.extent = {128 * scale2, 96 * scale2, 1}; ii.mipLevels = 1; ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT; ii.tiling = VK_IMAGE_TILING_OPTIMAL;
       ii.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT; ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -216,7 +216,7 @@ struct GpuPresent::Impl {
       fci.attachmentCount = 1; fci.pAttachments = &p.view; fci.width = 128 * scale2; fci.height = 96 * scale2; fci.layers = 1;
       if (a->vkCreateFramebuffer(vk->dev, &fci, nullptr, &p.fb) != VK_SUCCESS) { p.fb = VK_NULL_HANDLE; return fail("framebuffer"); }
     }
-    pre_scale = scale2;
+    pre.emplace(scale2, set);
     return true;
   }
   VkSampler lsamp = VK_NULL_HANDLE;            // the layer is fetched by texel
@@ -484,7 +484,7 @@ struct GpuPresent::Impl {
     for (VkPipeline p : pipe_merge) if (p) a->vkDestroyPipeline(vk->dev, p, nullptr);
     for (auto& kv : pipe_feat) if (kv.second) a->vkDestroyPipeline(vk->dev, kv.second, nullptr);
     if (fmod_merge) a->vkDestroyShaderModule(vk->dev, fmod_merge, nullptr);
-    drop_pre();
+    for (auto& kv : pre) drop_pre(kv.second);
     if (rp_pre) a->vkDestroyRenderPass(vk->dev, rp_pre, nullptr);
     if (fview) a->vkDestroyImageView(vk->dev, fview, nullptr);
     if (fview_srgb) a->vkDestroyImageView(vk->dev, fview_srgb, nullptr);
@@ -994,7 +994,7 @@ bool GpuPresent::present(ScanoutOut& out, const u32* const fb[2], const View* vi
     const VkPipeline p3 = (pfeat & (8u | 16u | 32u | 64u | 128u | 0x1000u)) == 0u ? d.v3d_pipeline(2) : VK_NULL_HANDLE;
     VkPipeline pp = p3 ? p3 : d.feat_pipeline(0, false, true, pfeat, true);
     if (!pp) continue;
-    const Impl::Pre& pi = d.pre[slot][scr];
+    const Impl::Pre& pi = d.pre.at(s2).at[slot][scr];
     const VkDescriptorImageInfo mi{mfilt[v] != kNearest ? d.fsamp : d.lsamp, mfilt[v] == kSeamLinear ? pi.view_srgb : pi.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet w{}; w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w.dstSet = d.bufs[buf].set[slot][scr]; w.dstBinding = 7; w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &mi;
