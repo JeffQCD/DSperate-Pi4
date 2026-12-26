@@ -61,7 +61,7 @@ public:
   // The 2D filter (present_v3d.frag KIND 5, 6): 0 off, 1 edges at 45 degrees, 2 the flatter slopes too. Every screen
   // is then drawn first at 3x (or its 3D layer's scale, if more), 2D and 3D, and the view takes that picture.
   // 3-6 instead of it, a screen's own pattern over the views at the panel's pixels: 3 an LCD's grid, 4 the DS Lite's
-  // stripes and colours, 5 a television after crt-pi, 6 one after crt-royale (KIND 8-11).
+  // stripes and colours, 5 a television after crt-pi, 6 one after crt-royale (KIND 7-11).
   // On Broadcom's V3D alone; elsewhere it does nothing.
   void set_filter_2d(u32 level);
   // The coming frame's views go to the panel each at its own place (ScanoutOut::set_parts), and the rest of the

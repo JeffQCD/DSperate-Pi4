@@ -67,13 +67,14 @@ drawn over the game's own pixels, not over smoothed ones.
 
 | Menu | `filter_2d =` | What it is | GPU time a frame, over no filter |
 |---|---|---|---|
-| `LCD GRID` | `lcd_grid` | A dark line round each pixel | 2.6 ms |
-| `DS LITE` | `ds_lite` | Red, green and blue stripes in each pixel, and that screen's softer colours | 3.4 ms |
-| `CRT PI` | `crt_pi` | Soft scanlines, after crt-pi without its darkening | 2.1 ms |
-| `CRT ROYALE` | `crt_royale` | Beams that widen with the brightness, a slot mask and a faint glow, after crt-royale | 4.1 ms |
+| `LCD GRID` | `lcd_grid` | A dark line round each pixel | 2.7 ms |
+| `DS LITE` | `ds_lite` | Red, green and blue stripes in each pixel, and that screen's softer colours | 2.8 ms |
+| `CRT PI` | `crt_pi` | Soft scanlines, after crt-pi without its darkening | 2.2 ms |
+| `CRT ROYALE` | `crt_royale` | Beams that widen with the brightness, a slot mask and a faint glow, after crt-royale | 3.1 ms |
 
 Measured on the world map of New Super Mario Bros., the heaviest scene tried
-here: 60 fps with all four. On a small second screen the pattern is fainter,
+here, with 3D at 3x and textures at 4x: 60 fps with all four, no frame missed.
+They are drawn at the TV's own resolution, every line of it. On a small second screen the pattern is fainter,
 for lack of pixels to draw it with.
 
 ### This game or all of them

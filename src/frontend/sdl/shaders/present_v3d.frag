@@ -27,13 +27,13 @@ layout(constant_id = 0) const uint KIND = 0u;
 // 7: 6 where no corner is cut: the pixel as it is.
 layout(constant_id = 1) const uint FEAT = 255u;
 layout(binding = 8) uniform sampler2D corners;
-// The screen filters (video.filter_2d; gpu_present.cpp Impl::screen_filter): a view at the panel's own pixels, from the
-// picture 7 made. v: DS pixels; s.xy: DS pixels a panel pixel, s.z: the picture's texels a DS pixel, s.w: how much of the
-// pattern a view this size can show; b.y: the pattern's mean brightness taken back, b.z: 9's
-// lines between the rows (floats).
-// 8: a portable's LCD, a dark line round each pixel. 9: the DS Lite's, its red, green and blue stripes and its colours.
-// 10: a television after crt-pi: soft scanlines and a faint mask, as bright as without. 11: one after crt-royale: beams
-//    that widen with the brightness, a slot mask and a glow. 12: the glow of 11, over the screen at half its size.
+// The screen filters (video.filter_2d; gpu_present.cpp Impl::screen_filter): the picture 7 made, in linear light, times the
+// screen's pattern. The pattern is what the filter makes of a flat grey, by the panel pixel and the grey's level, worked out
+// once for a view's size (KIND 11) and read from then on: a pixel is two or three reads, whatever the filter.
+layout(binding = 9) uniform sampler2D pattern;
+layout(binding = 10) uniform sampler2D small_picture;   // a glow's source
+layout(location = 1) noperspective in vec2 w;   // the pattern's place for the darkest level; b.y: from there to the brightest
+layout(location = 2) noperspective in vec2 n;   // the picture's
 
 float grey(int x, int y) { return dot(unpackUnorm4x8(src[pc.b.z + uint(y + x)]).bgr, vec3(76.0, 150.0, 29.0)); }
 
@@ -66,9 +66,23 @@ vec4 find_corners() {
 }
 
 vec3 seen(ivec2 q, uvec4 p) {
-  uint at = uint(q.y * 256 + q.x), s = src[pc.b.z + at];
+  uint at = uint(q.y * 256 + q.x);
+  if ((FEAT & 15u) == 9u) {   // blocks of the 3D over the 2D by its alpha: 31 is the 3D as it is, 0 the 2D
+    vec3 t = vec3(p.rgb) * (1.0 / 63.0);
+    if (p.a != 31u) {
+      uint w = src[pc.b.y + at];
+      t = p.a == 0u ? unpackUnorm4x8(src[pc.b.z + at]).bgr : mix(vec3(uvec3(w, w >> 6, w >> 12) & 63u) * (1.0 / 63.0), t, float(p.a + 1u) * 0.03125);
+    }
+    return t;
+  }
+  uint s = src[pc.b.z + at];
   vec3 u = unpackUnorm4x8(s).bgr;
   if ((FEAT & 1u) == 0u) return u;
+  if ((FEAT & 6u) != 0u) {   // blocks without a colour effect: 2 the 3D wherever it has a pixel, 4 where the word says so too
+    bool on = p.a != 0u;
+    if ((FEAT & 4u) != 0u) on = on && (src[pc.b.y + at] & 0x30000000u) != 0u;
+    return on ? vec3(p.rgb) * (1.0 / 63.0) : u;
+  }
   uint w = src[pc.b.y + at], op = (w >> 28) & 3u, lt = 0u;
   if ((FEAT & 160u) != 0u) lt = src[pc.b.w + uint(q.y)];
   if ((FEAT & 48u) != 0u) {   // the layer's pixel is not the one here (merge3d_at)
@@ -121,71 +135,80 @@ vec4 smoothed() {
   return vec4(a, 1.0);
 }
 
-vec3 sharp() {   // the picture by blended seams (KIND 1)
-  vec2 d = pc.s.xy * pc.s.z, a = v * pc.s.z - d * 0.5, f = floor(a);
-  return texture(merged, (f + 0.5 + clamp((a - f - 1.0) / d + 1.0, 0.0, 1.0)) / (vec2(256.0, 192.0) * pc.s.z)).rgb;
+vec3 filtered() {   // FEAT 1: the picture has more than a texel to a DS pixel, 4: brighter by s.z first, 8: levels by their root, 16: the output is not sRGB
+  vec2 p = n;
+  if ((FEAT & 1u) == 0u) {   // blended over a third of a DS pixel, as they come out of a picture at 3x
+    vec2 i = floor(v - 0.5);
+    p = (i + 0.5 + clamp((v - i) * 3.0 - 2.5, 0.0, 1.0)) * (1.0 / vec2(256.0, 192.0));
+  }
+  vec3 c = texture(merged, p).rgb;
+  float q = max(c.r, max(c.g, c.b));
+  if ((FEAT & 8u) != 0u) q = sqrt(q);
+  if ((FEAT & 4u) != 0u) c = min(c * pc.s.z, 1.0);
+  c *= texture(pattern, vec2(w.x + q * uintBitsToFloat(pc.b.y), w.y)).rgb;
+  if ((FEAT & 16u) != 0u) { c = sqrt(min(c, 1.0)); c *= 1.13 - 0.13 * c; }   // near enough to sRGB's curve
+  return c;
 }
-// The picture at a place in DS pixels. One of a screen without 3D has a texel to each (FEAT 1 clear): its edges are then
-// brought to a third of a pixel, as they come out of a picture at 3x.
-vec3 at(float x, float y) {
-  vec2 p = vec2(x, y);
-  if ((FEAT & 1u) == 0u) { vec2 i = floor(p - 0.5); p = i + 0.5 + clamp((p - i) * 3.0 - 2.5, 0.0, 1.0); }
-  return texture(merged, p * (1.0 / vec2(256.0, 192.0))).rgb;
-}
-vec3 glow() { vec3 g = texture(corners, v * (0.5 / vec2(256.0, 192.0))).rgb; return g * g; }
-// How much of the pixel is on a line `w` DS pixels wide between two of the DS's.
-vec2 lines(float w) { return clamp((w * 0.5 - abs(v - round(v))) / pc.s.xy + 0.5, 0.0, 1.0); }
-float most(vec3 c) { return max(c.r, max(c.g, c.b)); }
 
-vec3 lcd_grid() {
-  vec3 c = sharp();
-  vec2 g = lines(max(pc.s.x, 0.2));
-  float f = 1.0 - 0.34 * pc.s.w * max(g.x, g.y), l = most(c);
-  return min(c * uintBitsToFloat(pc.b.y), 1.0) * (f + (1.0 - f) * 0.15 * l);
+float line(float t, float s, float wide) { return clamp((wide * 0.5 - abs(t - round(t))) * s + 0.5, 0.0, 1.0); }   // of a pixel, on the line between two of the DS's
+// What filter FEAT makes of a grey: its light over the grey's. s.zw: panel pixels to a DS pixel, b.y: how many levels.
+// 3: a portable's LCD, a dark line round each pixel. 4: the DS Lite's, its red, green and blue stripes. 5: a television
+// after crt-pi, soft scanlines and a faint mask, as bright as without. 6: one after crt-royale, beams that widen with the
+// brightness and a slot mask. Each fades out where a view is too small to show it.
+vec3 make_pattern() {
+  uvec2 t = uvec2(v);
+  uint px = t.x / pc.b.y;
+  float q = float(t.x - px * pc.b.y) / float(pc.b.y - 1u), s = pc.s.z, sv = pc.s.w;
+  float x = (float(px) + 0.5) / s, y = (float(t.y) + 0.5) / sv;
+  if (FEAT == 3u) {
+    float k = 0.34 * clamp((s - 1.4) / 1.6, 0.0, 1.0), wide = max(1.0 / s, 0.2);
+    float f = 1.0 - k * max(line(x, s, wide), line(y, sv, wide));
+    return vec3(pow(f + (1.0 - f) * 0.15 * q, 2.2));   // filtered() makes up for the lines' light
+  }
+  if (FEAT == 4u) {
+    float k = clamp((s - 1.5) / 2.0, 0.0, 1.0), wide = max(1.2 / sv, 0.24);
+    vec3 m = 0.725 + 0.275 * cos(6.2831853 * (fract(x) - vec3(0.5, 1.5, 2.5) / 3.0));
+    m = 1.0 - k + k * m * (1.0 - 0.62 * line(y, sv, wide));
+    m /= 1.0 - k + k * 0.725 * (1.0 - 0.62 * wide);
+    return (m * (1.0 - 0.30 * q) + 0.30 * q) * 1.005 + 0.02;   // and the glow, which the picture has in where it is not the pixel's own
+  }
+  float k = clamp((s - 1.6) / 1.4, 0.0, 1.0), z = floor(y) + 0.5, d = y - z;
+  if (FEAT == 5u) {
+    vec3 m = (px & 1u) == 0u ? vec3(1.0, 0.9, 1.0) : vec3(0.9, 1.0, 0.9);
+    m *= (1.0 - 2.3 * k * d * d) / ((1.0 - 2.3 * k / 12.0) * 0.95);
+    return m * (1.0 - 0.4 * q * q) + 0.4 * q * q;
+  }
+  float a = max(q * q, 0.0001), wide = 0.21 + 0.17 * sqrt(a), e = 1.0 - abs(d);   // the two beams nearest
+  float o = mix(1.0, (exp(-0.5 * d * d / (wide * wide)) + exp(-0.5 * e * e / (wide * wide))) / (wide * 2.5066), k);
+  uint tri = px / 3u, c = px - tri * 3u;
+  vec3 m = vec3(c == 0u ? 1.0 : 0.45, c == 1u ? 1.0 : 0.45, c == 2u ? 1.0 : 0.45);
+  m *= (((t.y + (tri & 1u) * 2u) & 3u) == 0u ? 0.8 : 1.0) / (0.6333333 * 0.95);
+  float l = 0.35 * min(a * o, 1.0);
+  return o * (m * (1.0 - l) + l) * 1.04 + 0.05;   // and the glow
 }
-vec3 ds_lite() {
-  vec3 c = at(v.x, v.y);
+
+vec3 at(float x, float y) { return texture(small_picture, (v + vec2(x, y)) * (1.0 / vec2(256.0, 192.0))).rgb; }
+vec3 make_glow() {   // 4: near alone, 6: near and wide
+  vec3 a = at(0.0, 0.0), b = at(-2.6, -1.0) + at(1.0, -2.6) + at(2.6, 1.0) + at(-1.0, 2.6);
+  if (FEAT == 4u) return sqrt((a * 0.2 + b * 0.2) * 0.4);
+  vec3 c = at(-3.5, 4.5) + at(-4.5, -3.5) + at(3.5, -4.5) + at(4.5, 3.5), d = at(-10.0, 0.0) + at(10.0, 0.0) + at(0.0, -10.0) + at(0.0, 10.0);
+  return sqrt(a * 0.14 + b * 0.125 + c * 0.055 + d * 0.035);
+}
+vec3 picture(vec3 c) {   // KIND 9: the DS Lite's own colours, in linear light. FEAT 0x2000: with the glow
+  if (KIND == 7u && (FEAT & 0x2000u) == 0u) return c;
   c *= c;
-  c = vec3(dot(c, vec3(0.9235, 0.0697, 0.0068)), dot(c, vec3(0.045, 0.892, 0.063)), dot(c, vec3(0.045, 0.0585, 0.8965)));
-  vec3 x = fract(v.x + vec3(0.3333333, 0.0, 0.6666667)) - 0.5, m = 1.0 - 4.0 * x * x;   // each colour's stripe
-  m = 1.0 - pc.s.w * (0.55 - 0.55 * m * m);
-  m *= 1.0 - uintBitsToFloat(pc.b.z) * clamp((max(0.6 * pc.s.y, 0.12) - 0.5 + abs(fract(v.y) - 0.5)) / pc.s.y + 0.5, 0.0, 1.0);
-  float l = 0.30 * most(c);
-  return sqrt(min(c * (m * (uintBitsToFloat(pc.b.y) * (1.0 - l)) + l), 1.0));
-}
-vec3 crt_pi() {
-  float z = floor(v.y) + 0.5, d = v.y - z;
-  vec3 c = at(v.x, z + d * 0.8);
-  c *= c;
-  float y = (1.0 - 2.3 * pc.s.w * d * d) * uintBitsToFloat(pc.b.y);
-  bool odd = (uint(v.x / pc.s.x) & 1u) != 0u;
-  vec3 m = odd ? vec3(0.9, 1.0, 0.9) : vec3(1.0, 0.9, 1.0);
-  float l = 0.4 * most(c);
-  return sqrt(min(c * (m * (y * (1.0 - l)) + l), 1.0));
-}
-vec3 crt_royale() {
-  // A dim beam is narrow and a bright one meets the next: the sum of the two nearest, of the same colour, by the
-  // distance to the line's middle (gaussians of 0.21 to 0.38 of a line).
-  float z = floor(v.y) + 0.5, d = v.y - z, dd = d * d;
-  vec3 c = at(v.x, z + d * 0.6);
-  float r = most(c);
-  float beam = mix(1.9 / (1.0 + 22.0 * dd), 1.08 - 1.26 * dd, r * (1.7 - 0.7 * r));
-  vec3 o = c * c * mix(1.0, beam, pc.s.w);
-  float x = floor(v.x * (1.0 / pc.s.x)), t = floor(x * 0.33334), k = x - t * 3.0;
-  vec3 m = vec3(k < 0.5 ? 1.0 : 0.45, k == 1.0 ? 1.0 : 0.45, k > 1.5 ? 1.0 : 0.45);
-  m *= fract(floor(v.y / pc.s.y) * 0.25 + t * 0.5) < 0.2 ? 0.8 * uintBitsToFloat(pc.b.y) : uintBitsToFloat(pc.b.y);
-  float l = 0.35 * r * r;
-  return sqrt(min(o * (m * (1.0 - l) + l) * 1.04 + 0.05 * glow(), 1.0));
-}
-vec3 make_glow() {   // wide enough for a glow with five reads, each of four texels
-  return 0.2 * (at(v.x, v.y) + at(v.x - 3.5, v.y - 1.5) + at(v.x + 1.5, v.y - 3.5) + at(v.x + 3.5, v.y + 1.5) + at(v.x - 1.5, v.y + 3.5));
+  if (KIND == 9u) c = vec3(dot(c, vec3(0.9235, 0.06975, 0.00675)), dot(c, vec3(0.045, 0.892, 0.063)), dot(c, vec3(0.045, 0.0585, 0.8965)));
+  if ((FEAT & 0x2000u) != 0u) { vec3 g = texture(corners, v * (0.5 / vec2(256.0, 192.0))).rgb; c = mix(c, g * g, KIND == 9u ? 0.0196 : 0.0476); }
+  return sqrt(c);
 }
 
 void main() {
-  if (KIND >= 8u) { dst = vec4(KIND == 8u ? lcd_grid() : KIND == 9u ? ds_lite() : KIND == 10u ? crt_pi() : KIND == 11u ? crt_royale() : make_glow(), 1.0); return; }
+  if (KIND == 8u) { dst = vec4(filtered(), 1.0); return; }
+  if (KIND == 10u) { dst = vec4(make_glow(), 1.0); return; }
+  if (KIND == 11u) { dst = vec4(make_pattern(), 1.0); return; }
   if (KIND == 5u) { dst = find_corners(); return; }
   if (KIND == 6u) { dst = smoothed(); return; }
-  if (KIND == 7u) { dst = vec4(seen(ivec2(v), (FEAT & 49u) == 1u ? texelFetch(layer3d, ivec2(v * pc.s.z), 0) : uvec4(0u)), 1.0); return; }
+  if (KIND == 7u || KIND == 9u) { vec3 c = seen(ivec2(v), (FEAT & 49u) == 1u ? texelFetch(layer3d, ivec2(v * pc.s.z), 0) : uvec4(0u)); dst = vec4(picture(c), 1.0); return; }
   if (KIND < 2u) {
     // seam_px / seam_merged: the texel under the pixel's first corner, and past its edge the next one by the part of
     // the pixel that lies there; the sampler weighs the two.
