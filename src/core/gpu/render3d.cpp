@@ -3365,14 +3365,23 @@ inline double now_ms() { return std::chrono::duration<double, std::milli>(std::c
 // narrow, or with a narrow one that does. As a line on whole DS pixels it left its own place undrawn, and what is
 // behind the surface showed there: dots of the hair behind the head around the mouth and eyes of Style Savvy's
 // characters, whose faces are full of slivers. Sides are told by their ends' 28.4 positions. One no wider than an
-// eighth of a pixel stays a line whatever is beside it (The Dark Spire's walls' edges).
+// eighth of a pixel (a thread) may be a line drawn along a surface's edge (The Dark Spire's walls): it is part of the
+// surface only with two sides of it there, or one in the same colours at both ends. The jaws of Style Savvy's
+// characters come and go as threads while they move.
 struct NarrowSurface {
   std::vector<u64> tab;        // open addressing: the sides of the polygons drawn as they are; 0 is free
-  std::vector<u8> state;       // per polygon: 1 narrow and undecided, 2 part of a surface
+  std::vector<u32> cols;       // per side in tab: its ends' colours, of the last polygon with it
+  std::vector<u8> state;       // per polygon: 1 narrow and undecided, 2 part of a surface, 3 a thread, undecided
   static u64 side(const Vertex& a, const Vertex& b) {
     const u32 p = (static_cast<u32>(a.fx) & 0xFFFFu) << 16 | (static_cast<u32>(a.fy) & 0xFFFFu), q = (static_cast<u32>(b.fx) & 0xFFFFu) << 16 | (static_cast<u32>(b.fy) & 0xFFFFu);
     return p == q ? 0 : p < q ? static_cast<u64>(p) << 32 | q : static_cast<u64>(q) << 32 | p;
   }
+  // The colours at a side's ends, each with its end, whichever way round.
+  static u32 colours(const Vertex& a, const Vertex& b) {
+    const auto one = [](const Vertex& v) { u32 h = (static_cast<u32>(v.fx) & 0xFFFFu) << 16 | (static_cast<u32>(v.fy) & 0xFFFFu); for (u32 c = 0; c < 3; ++c) h = (h ^ static_cast<u32>(v.fcol[c])) * 0x01000193u; return h; };
+    return one(a) + one(b);
+  }
+  static bool longer_than_a_pixel(const Vertex& a, const Vertex& b) { const s64 ex = a.fx - b.fx, ey = a.fy - b.fy; return ex * ex + ey * ey > 256; }
   size_t slot(u64 k) const { size_t i = static_cast<size_t>((k * 0x9E3779B97F4A7C15ull) >> 40) & (tab.size() - 1); while (tab[i] && tab[i] != k) i = (i + 1) & (tab.size() - 1); return i; }
   // Width over the line through the two vertices farthest apart, squared, times that length squared (gpu_line_quad's).
   static bool narrow(const Gpu3D& gx, const Polygon& p, bool* thread) {
@@ -3397,27 +3406,36 @@ struct NarrowSurface {
     for (u32 i = 0; i < npoly; ++i) sides += polys[i]->nverts;
     size_t cap = 64;
     while (cap < sides * 2 + 2) cap *= 2;
-    tab.assign(cap, 0);
+    tab.assign(cap, 0); cols.assign(cap, 0);
     std::vector<u32>& left = left_; left.clear();
     const auto add = [&](const Polygon& p) {
-      for (u32 j = 0; j < p.nverts; ++j) if (const u64 k = side(gx.vertex(p.vtx[j]), gx.vertex(p.vtx[j + 1 == p.nverts ? 0 : j + 1]))) tab[slot(k)] = k;
+      for (u32 j = 0; j < p.nverts; ++j) {
+        const Vertex &a = gx.vertex(p.vtx[j]), &b = gx.vertex(p.vtx[j + 1 == p.nverts ? 0 : j + 1]);
+        if (const u64 k = side(a, b)) { const size_t at = slot(k); tab[at] = k; cols[at] = colours(a, b); }
+      }
     };
     for (u32 i = 0; i < npoly; ++i) {
       const Polygon& p = *polys[i];
       if (p.degenerate || p.shadow_mask || p.shadow || ((p.attr >> 16) & 0x1F) == 0) continue;
       bool thread = false;
-      if (((p.texparam >> 26) & 7) == 0 && narrow(gx, p, &thread)) { if (!thread) { state[i] = 1; left.push_back(i); } }
+      if (((p.texparam >> 26) & 7) == 0 && narrow(gx, p, &thread)) { state[i] = thread ? 3 : 1; left.push_back(i); }
       else add(p);
     }
     for (bool more = true; more;) {   // surfaces made of several narrow ones side by side
       more = false;
       for (u32 i : left) {
-        if (state[i] != 1) continue;
+        if (state[i] == 2) continue;
         const Polygon& p = *polys[i];
-        for (u32 j = 0; j < p.nverts; ++j) {
-          const u64 k = side(gx.vertex(p.vtx[j]), gx.vertex(p.vtx[j + 1 == p.nverts ? 0 : j + 1]));
-          if (k && tab[slot(k)] == k) { state[i] = 2; add(p); more = true; break; }
+        const bool thread = state[i] == 3;
+        u32 shared = 0;
+        for (u32 j = 0; j < p.nverts && shared < 2; ++j) {
+          const Vertex &a = gx.vertex(p.vtx[j]), &b = gx.vertex(p.vtx[j + 1 == p.nverts ? 0 : j + 1]);
+          const u64 k = side(a, b);
+          if (!k || (thread && !longer_than_a_pixel(a, b))) continue;
+          const size_t at = slot(k);
+          if (tab[at] == k) shared += !thread || cols[at] == colours(a, b) ? 2 : 1;
         }
+        if (shared >= 2) { state[i] = 2; add(p); more = true; }
       }
     }
   }
@@ -3532,7 +3550,7 @@ bool Renderer3D::gpu_submit(const Gpu3D& gx, const Polygon* const* polys, u32 np
     if (wire) { mid2x = gv[nv].sx + gv[nv + 1].sx; mid2y = gv[nv].sy + gv[nv + 1].sy; steep_edge = std::abs(gv[nv + 1].sy - gv[nv].sy) >= std::abs(gv[nv + 1].sx - gv[nv].sx); }
     if (as_line && !wire && lean_->scale2() > 2) {   // a narrow polygon of a surface is drawn as it is
       bool thread = false;
-      if (NarrowSurface::narrow(gx, p, &thread) && !thread) {
+      if (NarrowSurface::narrow(gx, p, &thread)) {
         if (!surface_built) { surface.build(gx, polys, npoly); surface_built = true; }
         as_line = surface.state[i] != 2;
       }
