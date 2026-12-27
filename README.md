@@ -29,6 +29,7 @@ Like the original, this was written with a lot of AI help.
 | **Screen filters** | Instead of the 2D filter, the look of a screen: two LCDs and two flat televisions. In every layout | menu: `FILTER` · `filter_2d = off` |
 | **Scaling by the display controller** | The GPU draws a smaller picture and KMS stretches it to the TV | `DS_KMS_SCALE=0` |
 | **Each screen on its own KMS plane** | With screens of different sizes (`side`, `dominant`, `pip`) the GPU draws each at the size that suits it and KMS puts each in its place | `DS_KMS_PARTS=0` |
+| **Hidden water and glass left out** | Translucent 3D behind something solid is not sent to the GPU, which would shade it all the same | `DS_LEAN_HIDE=0` |
 | **`SIDE` layout** | The main screen at full height, the other one small beside it, covering nothing | menu: `LAYOUT` · `layout = vertical` |
 | **Per-game settings in sight** | The menu says whether each setting is for all games or only this one, and the top face button moves it | |
 | **Upright menu** | With the game turned for a console held sideways, the menu stays readable | `DS_UI_UPRIGHT=0` |
@@ -55,7 +56,7 @@ alone, at the same cost:
 
 ![Sonic Rush and Phantom Hourglass, without and with the 2D filter](docs/pi4/filter-2d.png)
 
-It takes 1 to 3.5 ms of GPU time a frame. Dithered art, such as the grass of
+It takes up to 3.5 ms of GPU time a frame. Dithered art, such as the grass of
 Kirby: Squeak Squad, turns into small strokes: `OFF` is better there.
 
 ### Screen filters
@@ -67,15 +68,19 @@ drawn over the game's own pixels, not over smoothed ones.
 
 | Menu | `filter_2d =` | What it is | GPU time a frame, over no filter |
 |---|---|---|---|
-| `LCD GRID` | `lcd_grid` | A dark line round each pixel | 2.7 ms |
-| `DS LITE` | `ds_lite` | Red, green and blue stripes in each pixel, and that screen's softer colours | 2.8 ms |
-| `CRT PI` | `crt_pi` | Soft scanlines, after crt-pi without its darkening | 2.2 ms |
-| `CRT ULTRA` | `crt_ultra` | Beams that widen with the brightness, a slot mask and a faint glow, after crt-royale | 3.1 ms |
+| `LCD GRID` | `lcd_grid` | A dark line round each pixel | 2.5 ms |
+| `DS LITE` | `ds_lite` | Red, green and blue stripes in each pixel, and that screen's softer colours | 3.0 ms |
+| `CRT PI` | `crt_pi` | Soft scanlines, after crt-pi without its darkening | 2.0 ms |
+| `CRT ULTRA` | `crt_ultra` | Beams that widen with the brightness, a slot mask and a faint glow, after crt-royale | 2.9 ms |
 
-Measured on the world map of New Super Mario Bros., the heaviest scene tried
-here, with 3D at 3x and textures at 4x: 60 fps with all four, no frame missed.
-They are drawn at the TV's own resolution, every line of it. On a small second screen the pattern is fainter,
-for lack of pixels to draw it with.
+Measured on the world map of New Super Mario Bros., with
+3D at 3x and textures at 4x: 60 fps with all four. In other games it can reach 4 ms.
+They are drawn at the TV's own resolution, every line of it, on both screens.
+
+On a small second screen all but `CRT ULTRA` look much fainter. A pattern needs
+TV pixels to be drawn with: at 1080p the second screen gets fewer than two for
+each of the DS's in `SIDE`, and two and a half in `DOMINANT H`. At the DS's own
+size there is no room for any. `HORIZONTAL` shows both screens alike.
 
 ### This game or all of them
 
@@ -99,14 +104,19 @@ More pictures in [docs/pi4](docs/pi4/README.md).
 GPU time a frame, 3D at 3x on a 1080p output, `timing = exact`. A frame at
 60 fps has 16.7 ms.
 
-| Scene | Before the Pi 4 path | Now |
-|---|---|---|
-| Nintendogs, three dogs | 31.1 ms | 10.9 ms |
-| Mario Kart DS, demo race | 22.1 ms | 7.9 ms |
-| New Super Mario Bros., map | not measured | 12.4 to 12.8 ms |
+| Scene | Layout | No filter | `CRT ULTRA` |
+|---|---|---|---|
+| New Super Mario Bros., map | `SIDE` | 8.5 ms | 11.4 ms |
+| Nintendogs, three dogs | `SIDE` | 8.9 ms | 12.2 ms |
+| Mario Kart DS, race | `SIDE` | 7.7 ms | 11.9 ms |
+| Style Savvy, title | `VERTICAL` | 8.6 ms | 10.6 ms |
 
-Textures at 4x add up to about 0.5 ms. Measured off-screen on the overclocked
-Pi 4 above. A game that draws only 20 or 30 new pictures a second on a DS still
+Measured on the TV with textures at 4x, on the overclocked Pi 4 above. All of them
+run at 60 fps; now and then a single frame arrives late, with or without a filter
+(one in 17,700 over five minutes of the map with `CRT ULTRA`). With the original's
+GPU code, off-screen, the dogs took 31.1 ms and a Mario Kart DS race 22.1 ms.
+
+A game that draws only 20 or 30 new pictures a second on a DS still
 does: Animal Crossing: Wild World runs at full speed and draws 20.
 
 ## Install
@@ -124,8 +134,8 @@ Download the archive from the
 [releases](https://github.com/JeffQCD/DSperate-Pi4/releases), then:
 
 ```bash
-tar xf dsperate-pi4-v1.0.0-linux-aarch64.tar.gz
-cd dsperate-pi4-v1.0.0-linux-aarch64
+tar xf dsperate-pi4-v1.1.0-linux-aarch64.tar.gz
+cd dsperate-pi4-v1.1.0-linux-aarch64
 mkdir -p ~/.config/dsperate
 cp -n dsperate.ini ~/.config/dsperate/
 ```
@@ -165,7 +175,67 @@ changes it).
 | Home + Y | swap which screen is the main one |
 | Home + Start + Select | quit |
 
+## Getting a steady 60 fps
+
+A frame has 16.7 ms. A game may average 60 fps and still hitch for reasons that
+have nothing to do with the emulator. Worth checking, in this order:
+
+**CPU governor.** The default lowers the clock whenever it can, and takes a
+moment to raise it again. For games, use `performance`:
+
+```bash
+echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
+```
+
+That lasts until the next boot. To keep it, add `cpufreq.default_governor=performance`
+to the end of the single line in `/boot/firmware/cmdline.txt`.
+
+**Programs in the background.** They all count, even harmless ones. Such a program
+wakes up now and then, or sets another to work, and the game hitches at regular
+intervals: a media server, say, that reads its library through a network share.
+Nothing is wrong with either; they only share the Pi with the game. There is no
+need to remove them. If you see hitches that come back like clockwork, look at
+`top` while they happen, and leave scans, backups, downloads and system updates for
+hours when nobody plays. A service can also be stopped for a while with
+`sudo systemctl stop NAME`, and brought back with `start`.
+
+**The TV's refresh rate.** It should be **60 Hz**. At 50 or 30 Hz frames are
+dropped or repeated, whatever the emulator does; a 4K TV may well end up at 30 Hz
+with a Pi 4. The log says what is in use, as `1920x1080@60`:
+
+```bash
+grep "drm: display" /tmp/dsperate-$(id -u).log
+```
+
+To force it, add `video=HDMI-A-1:1920x1080@60` to the same line of `cmdline.txt`
+(`HDMI-A-2` for the second port) and reboot. There is nothing to gain from sending
+4K: the numbers here are for 1080p.
+
+**The TV's game mode.** It changes no frame rate, but cuts the delay between the
+button and the picture. Turn off motion smoothing too.
+
+**Heat and power.** Either one lowers the clocks by itself, more so with an
+overclock. After playing for a while:
+
+```bash
+vcgencmd measure_temp; vcgencmd get_throttled
+```
+
+`throttled=0x0` is right. Anything else means the Pi was held back since it was
+switched on: look at the cooling (it slows down from 80 °C) and the power supply
+(5.1 V, 3 A).
+
+**No desktop.** The console or RetroPie is the best case, and needs nothing more:
+RetroPie takes EmulationStation off the screen while a game runs. A desktop holds
+the screen and uses the same GPU.
+
+**Storage and controller.** Games and saves are better on an SSD than on the SD
+card. If a wireless controller drops out, move its receiver, or the Pi
+itself for Bluetooth, away from USB 3 drives and cables, which interfere with 2.4 GHz.
+
 ## If a game is slow or looks wrong
+
+First go through the section above. Then:
 
 1. Lower `GPU 3D SCALE` to 2.5 or 2.
 2. Set `FILTER` to `OFF`, and `3D TEXTURES` to `2X` or `OFF`.
@@ -216,7 +286,7 @@ Then a copy of the Pi's libraries (about 2.5 GB) and the build:
 
 ```bash
 rsync -a --relative pi@raspberrypi:/usr/include pi@raspberrypi:/usr/lib/aarch64-linux-gnu pi@raspberrypi:/usr/share/pkgconfig ~/pi-sysroot/
-git clone -b v1.0.0 https://github.com/JeffQCD/DSperate-Pi4
+git clone -b v1.1.0 https://github.com/JeffQCD/DSperate-Pi4
 cd DSperate-Pi4
 PI_SYSROOT=~/pi-sysroot tools/pi4/build.sh
 ```
@@ -230,7 +300,7 @@ About ten minutes, and it gets hot.
 
 ```bash
 sudo apt install git cmake ninja-build g++ pkg-config libsdl2-dev libvulkan-dev
-git clone -b v1.0.0 https://github.com/JeffQCD/DSperate-Pi4
+git clone -b v1.1.0 https://github.com/JeffQCD/DSperate-Pi4
 cd DSperate-Pi4
 cmake --preset host
 cmake --build --preset host --target dsperate
