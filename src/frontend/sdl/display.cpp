@@ -526,7 +526,8 @@ void Display::sync() const {
   job_ = 0;
 }
 
-bool Display::prepare_gpu(GpuFrame& f) {
+// The sink at the size the settings now ask for (presented_size). False: it was lost.
+bool Display::fit_gpu() {
   int w = 0, h = 0;
   presented_size(w, h);
   switch (gpu_->fit(win_, w, h)) {
@@ -538,6 +539,11 @@ bool Display::prepare_gpu(GpuFrame& f) {
     case FramePresenter::Fit::Changed: layout(); break;
     case FramePresenter::Fit::Same: break;
   }
+  return true;
+}
+
+bool Display::prepare_gpu(GpuFrame& f) {
+  if (!fit_gpu()) return false;
   FramePresenter::Params& p = f.params;
   out_size(p.lw, p.lh);
   for (int i = 0; i < nviews_; ++i) f.v[i] = FramePresenter::View{views_[i].screen, views_[i].rect, views_[i].shown, !views_[i].direct, grid_on(views_[i].screen), plain_screen(views_[i].screen)};
@@ -1212,6 +1218,9 @@ bool Display::canvas_capable() const {
 bool Display::canvas(CanvasView& out) const {
   sync();
   if (gpu_) {
+    // Before the overlay is handed out, not at the draw: a setting changed from the menu can change the output's size
+    // (scale_canvas), and the menu was then painted at the new one in a buffer of the old one, which the draw replaced.
+    if (!const_cast<Display*>(this)->fit_gpu()) return false;
     int lw = 0, lh = 0;
     if (!out_size(lw, lh)) return false;
     u32* px = gpu_->overlay(lw, lh);
