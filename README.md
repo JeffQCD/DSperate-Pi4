@@ -134,8 +134,8 @@ Download the archive from the
 [releases](https://github.com/JeffQCD/DSperate-Pi4/releases), then:
 
 ```bash
-tar xf dsperate-pi4-v1.1.0-linux-aarch64.tar.gz
-cd dsperate-pi4-v1.1.0-linux-aarch64
+tar xf dsperate-pi4-v1.1.1-linux-aarch64.tar.gz
+cd dsperate-pi4-v1.1.1-linux-aarch64
 mkdir -p ~/.config/dsperate
 cp -n dsperate.ini ~/.config/dsperate/
 ```
@@ -286,7 +286,7 @@ Then a copy of the Pi's libraries (about 2.5 GB) and the build:
 
 ```bash
 rsync -a --relative pi@raspberrypi:/usr/include pi@raspberrypi:/usr/lib/aarch64-linux-gnu pi@raspberrypi:/usr/share/pkgconfig ~/pi-sysroot/
-git clone -b v1.1.0 https://github.com/JeffQCD/DSperate-Pi4
+git clone -b v1.1.1 https://github.com/JeffQCD/DSperate-Pi4
 cd DSperate-Pi4
 PI_SYSROOT=~/pi-sysroot tools/pi4/build.sh
 ```
@@ -300,7 +300,7 @@ About ten minutes, and it gets hot.
 
 ```bash
 sudo apt install git cmake ninja-build g++ pkg-config libsdl2-dev libvulkan-dev
-git clone -b v1.1.0 https://github.com/JeffQCD/DSperate-Pi4
+git clone -b v1.1.1 https://github.com/JeffQCD/DSperate-Pi4
 cd DSperate-Pi4
 cmake --preset host
 cmake --build --preset host --target dsperate

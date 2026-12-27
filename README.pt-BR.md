@@ -133,8 +133,8 @@ O RetroAchievements também precisa de `libcurl4t64`.
 Baixe o pacote em [releases](https://github.com/JeffQCD/DSperate-Pi4/releases) e:
 
 ```bash
-tar xf dsperate-pi4-v1.1.0-linux-aarch64.tar.gz
-cd dsperate-pi4-v1.1.0-linux-aarch64
+tar xf dsperate-pi4-v1.1.1-linux-aarch64.tar.gz
+cd dsperate-pi4-v1.1.1-linux-aarch64
 mkdir -p ~/.config/dsperate
 cp -n dsperate.ini ~/.config/dsperate/
 ```
@@ -285,7 +285,7 @@ Depois, uma cópia das bibliotecas do Pi (cerca de 2,5 GB) e a compilação:
 
 ```bash
 rsync -a --relative pi@raspberrypi:/usr/include pi@raspberrypi:/usr/lib/aarch64-linux-gnu pi@raspberrypi:/usr/share/pkgconfig ~/pi-sysroot/
-git clone -b v1.1.0 https://github.com/JeffQCD/DSperate-Pi4
+git clone -b v1.1.1 https://github.com/JeffQCD/DSperate-Pi4
 cd DSperate-Pi4
 PI_SYSROOT=~/pi-sysroot tools/pi4/build.sh
 ```
@@ -299,7 +299,7 @@ Cerca de dez minutos, e ele esquenta.
 
 ```bash
 sudo apt install git cmake ninja-build g++ pkg-config libsdl2-dev libvulkan-dev
-git clone -b v1.1.0 https://github.com/JeffQCD/DSperate-Pi4
+git clone -b v1.1.1 https://github.com/JeffQCD/DSperate-Pi4
 cd DSperate-Pi4
 cmake --preset host
 cmake --build --preset host --target dsperate
