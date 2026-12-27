@@ -510,7 +510,11 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
   const bool edge_req = edge && d.scale2 == 2;   // above 1x the finer picture and its MSAA do the smoothing
   d.msaa = msaa && !edge_req && dev.limits().msaa4 && !(std::getenv("DS_LEAN_MSAA") && std::atoi(std::getenv("DS_LEAN_MSAA")) == 0);   // DS_LEAN_MSAA=0: off regardless (debug)
   const VkSampleCountFlagBits samples = d.msaa ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
-  if (const char* e = std::getenv("DS_LEAN_FETCH"); (!e || std::atoi(e) > 0) && !d.msaa && dev.limits().ordered_attachments) {   // on by default
+  // V3D has its own path (Impl::lite), which the one-pass translucency would turn off: here that is only on request. Mesa 27
+  // offers it the ordered attachments that 26.2 did not, but V3D's 24 bits of depth are too few for that path's 1 / w.
+  bool v3d = dev.limits().vendor_id == 0x14E4u;
+  if (const char* e = std::getenv("DS_LEAN_V3D")) v3d = std::atoi(e) != 0;
+  if (const char* e = std::getenv("DS_LEAN_FETCH"); (e ? std::atoi(e) > 0 : !v3d) && !d.msaa && dev.limits().ordered_attachments) {   // on by default elsewhere
     d.fetch = e ? static_cast<u32>(std::min(2, std::atoi(e))) : 2u;
     if (!dev.limits().float16) d.fetch = 2;   // the blend unit's copy needs fp16 arithmetic; else the DS blend
     d.direct = dev.limits().ordered_depth && d.scale2 >= 5;   // above 2x: see Impl::direct
@@ -519,7 +523,7 @@ std::unique_ptr<Lean> Lean::create(std::shared_ptr<Device> devp, bool msaa, std:
   { const char* e = std::getenv("DS_LEAN_CRACK"); d.crack = !(e && std::atoi(e) == 0); }
   d.edge = edge_req && d.crack && !d.direct;   // the blend is in the crack fill's pass, after the resolve subpass
   d.mark = true;   // edge marking (Impl::mark)
-  { const char* e = std::getenv("DS_LEAN_V3D"); d.lite = !d.msaa && !d.fetch && !d.edge && (e ? std::atoi(e) != 0 : dev.limits().vendor_id == 0x14E4u); }
+  d.lite = v3d && !d.msaa && !d.fetch && !d.edge;
   { const char* e = std::getenv("DS_LEAN_FOG_TILES"); d.fog_tiles = !(e && std::atoi(e) == 0); }
 
   // Buffers.
