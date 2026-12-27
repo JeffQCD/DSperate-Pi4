@@ -41,6 +41,7 @@ Lean::Stats Lean::stats(bool) { return {}; }
 #include "core/gpu/vk/vk_internal.h"
 #include "core/gpu/vk/vk_shaders.h"
 #include "core/gpu/vk/lean_runs.h"
+#include "core/gpu/vk/lean_hide.h"
 
 #include <cmath>
 #include <algorithm>
@@ -360,6 +361,7 @@ struct Lean::Impl {
   Raster3D::Scissor sc[kScissors];
   u32 sc_n = 0;
   std::vector<u8> sc_of;          // per polygon of the list as submitted: its entry + 1, or 0
+  LeanHide hide; std::vector<LeanHide::Poly> hidden; std::vector<u8> hide_of; double hide_ms = 0; u32 hide_n = 0, hide_rest = 0;   // the translucent polygons' hidden blocks (lean_hide.h)
   static constexpr u32 kOccMax = 4096 + 64;
   std::vector<u8> occ_kind[4];       // per slot: the kind of each query
   bool occ_printed = false;
@@ -1643,9 +1645,38 @@ bool Lean::submit(u32 npoly, u32 nvert, u32 ntexels, const GpuFrame& fin) {
   };
   GpuPoly* const out_p = static_cast<GpuPoly*>(d.polys[slot].ptr);   // written, never read (see d.sorted)
   const GpuPoly* sorted_p = nullptr;                                  // the opaque prefix as it is drawn, in host memory
+  static const bool hide_on = !(std::getenv("DS_LEAN_HIDE") && std::getenv("DS_LEAN_HIDE")[0] == '0');   // DS_LEAN_HIDE=0: every translucent polygon whole (A/B)
+  u32 n_hide = 0;   // polygons with blocks of their own (lean_hide.h)
   auto draw = [&](u32 kind, u32 first, u32 count) {
     const u32 vc = fan_vertices(kind <= 1 ? sorted_p : gp, first, count, true);   // the draw's largest fan (B7, lean_runs.h)
     occ(kind, [&] {
+      if (n_hide && kind >= 2 && kind <= 4) {
+        const u32 end = first + count;
+        for (u32 k = first; k < end;) {
+          u32 e = k;
+          while (e < end && !d.hide_of[e] && !(n_sc && d.sc_of[e])) ++e;
+          if (e > k) a.vkCmdDraw(cb, vc, e - k, 0, k);
+          if (e < end) {
+            VkRect2D box = whole;
+            if (n_sc && d.sc_of[e]) { const Raster3D::Scissor& r = d.sc[d.sc_of[e] - 1]; box = ds_rect(static_cast<s32>(r.x0), static_cast<s32>(r.y0), static_cast<s32>(r.x1), static_cast<s32>(r.y1)); }
+            if (!d.hide_of[e]) { a.vkCmdSetScissor(cb, 0, 1, &box); a.vkCmdDraw(cb, vc, 1, 0, e); }
+            else {
+              const LeanHide::Poly& h = d.hidden[d.hide_of[e] - 1];
+              const s32 side = static_cast<s32>(4 * FS2);
+              for (const LeanHide::Rect& r : kind == 3 ? h.open : h.seen) {
+                const s32 x0 = std::max(box.offset.x, r.x0 * side), y0 = std::max(box.offset.y, r.y0 * side), x1 = std::min(box.offset.x + static_cast<s32>(box.extent.width), r.x1 * side), y1 = std::min(box.offset.y + static_cast<s32>(box.extent.height), r.y1 * side);
+                if (x1 <= x0 || y1 <= y0) continue;
+                const VkRect2D rc{{x0, y0}, {static_cast<u32>(x1 - x0), static_cast<u32>(y1 - y0)}};
+                a.vkCmdSetScissor(cb, 0, 1, &rc); a.vkCmdDraw(cb, vc, 1, 0, e);
+              }
+            }
+            a.vkCmdSetScissor(cb, 0, 1, &whole);
+            ++e;
+          }
+          k = e;
+        }
+        return;
+      }
       if (n_sc) {
         // A polygon with a scissor of its own leaves its run for a draw under it; the rest as they were.
         const u32 end = first + count;
@@ -1753,6 +1784,27 @@ bool Lean::submit(u32 npoly, u32 nvert, u32 ntexels, const GpuFrame& fin) {
       use(P[toon][wbuf][eq][early ? P_OPAQUE_EARLY : P_OPAQUE] ? P[toon][wbuf][eq][early ? P_OPAQUE_EARLY : P_OPAQUE] : P[1][wbuf][eq][early ? P_OPAQUE_EARLY : P_OPAQUE]); a.vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, S_DRAWN | c); draw(early ? 0 : 1, k, j - k);
       k = j;
     }
+  }
+  // The translucent polygons' blocks that lie behind the opaque ones (lean_hide.h), where they are a fifth of the screen or more.
+  // Where that spared less than a quarter of a screen of shading, the next half second does without.
+  if (d.hide_rest) --d.hide_rest;
+  else if (d.lite && hide_on && first_ordered && first_ordered < npoly && FS2 > 2) {
+    const double t_h = now_ms();
+    d.hide_of.assign(npoly, 0); d.hide.begin(FS2, wbuf, wscale);
+    u32 blocks = 0, nw = 0;
+    auto looked = [&](const GpuPoly& p) { return (p.flags & (DS_PF_TRANSLUCENT | DS_PF_SHADOW | DS_PF_SHADOW_MASK)) == DS_PF_TRANSLUCENT && p.nverts >= 3; };
+    for (u32 k = first_ordered; d.hide.ok() && k < npoly && nw < 255; ++k) if (looked(gp[k])) if (const u32 n = d.hide.want(gv + gp[k].first_vert, gp[k].nverts)) { blocks += n; d.hide_of[k] = 1; ++nw; }
+    if (blocks >= LeanHide::kCols * LeanHide::kRows / 5) {
+      for (u32 k = 0; k < first_ordered; ++k) if (!(sorted_p[k].flags & (DS_PF_TEX_ALPHA | DS_PF_SPRITE)) && ((sorted_p[k].attr >> 16) & 0x1Fu) != 0u) d.hide.opaque(gv + sorted_p[k].first_vert, sorted_p[k].nverts);
+      if (d.hidden.size() < nw) d.hidden.resize(nw);
+      for (u32 k = first_ordered; k < npoly; ++k) if (d.hide_of[k]) d.hide_of[k] = d.hide.cut(gv + gp[k].first_vert, gp[k].nverts, d.hidden[n_hide]) ? static_cast<u8>(++n_hide) : u8{0};
+      u32 spared = 0; for (u32 k = 0; k < n_hide; ++k) spared += d.hidden[k].spared;
+      if (spared < LeanHide::kCols * LeanHide::kRows / 4) d.hide_rest = 30;
+    }
+    d.hide_ms += now_ms() - t_h; ++d.hide_n;
+    static const bool stat = std::getenv("DS_LEAN_HIDE") && std::getenv("DS_LEAN_HIDE")[0] == '2';   // DS_LEAN_HIDE=2: what it costs the CPU
+    if (stat && d.hide_n == 60) { std::fprintf(stderr, "lean hide: %.3f ms/frame, %u polygons cut, %u blocks looked at\n", d.hide_ms / 60, n_hide, blocks); }
+    if (d.hide_n == 60) { d.hide_n = 0; d.hide_ms = 0; }
   }
   // The tail, in list order: runs of polygons that take the same passes.
   u32 i = first_ordered;

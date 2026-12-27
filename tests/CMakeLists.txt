@@ -96,6 +96,10 @@ add_executable(test_texcache texcache_test.cpp)
 target_link_libraries(test_texcache PRIVATE dsperate_core)
 add_test(NAME texcache COMMAND test_texcache)
 
+add_executable(test_lean_hide lean_hide_test.cpp)
+target_link_libraries(test_lean_hide PRIVATE dsperate_core)
+add_test(NAME lean_hide COMMAND test_lean_hide)
+
 # The pause menu is frontend code; the test links the one translation unit it
 # needs rather than the SDL frontend (which is an executable, and needs a
 # display to do anything).
