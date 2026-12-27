@@ -143,8 +143,8 @@ vec3 filtered() {   // FEAT 1: the picture has more than a texel to a DS pixel, 
   }
   vec3 c = texture(merged, p).rgb;
   float q = max(c.r, max(c.g, c.b));
+  if ((FEAT & 4u) != 0u) c *= min(pc.s.z, 1.0 / max(q, 0.001));   // as far as the brightest of the three goes: each on its own, a light colour turned to another
   if ((FEAT & 8u) != 0u) q = sqrt(q);
-  if ((FEAT & 4u) != 0u) c = min(c * pc.s.z, 1.0);
   c *= texture(pattern, vec2(w.x + q * uintBitsToFloat(pc.b.y), w.y)).rgb;
   if ((FEAT & 16u) != 0u) { c = sqrt(min(c, 1.0)); c *= 1.13 - 0.13 * c; }   // near enough to sRGB's curve
   return c;
