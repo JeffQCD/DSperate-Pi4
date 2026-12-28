@@ -14,7 +14,10 @@ inglês.
 > [!IMPORTANT]
 > Testado em um único Pi 4, **com overclock**: `arm_freq=2100`, `v3d_freq=850`,
 > `core_freq=850`. Na velocidade de fábrica, comece com o 3D em 2x e suba a
-> partir daí. Overclock exige boa refrigeração e é por sua conta e risco.
+> partir daí. Testes posteriores no mesmo Pi mostraram que a GPU pode congelar por
+> cerca de um segundo a partir de 840 MHz, com mais de uma versão do driver Mesa:
+> use **820 ou menos** nos dois, sempre com o mesmo valor.
+> Overclock exige boa refrigeração e é por sua conta e risco.
 
 Assim como o original, foi escrito com muita ajuda de IA.
 

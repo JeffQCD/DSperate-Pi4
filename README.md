@@ -14,6 +14,9 @@ needs. Everything the original does is described in
 > [!IMPORTANT]
 > Tested on one Pi 4, **overclocked**: `arm_freq=2100`, `v3d_freq=850`,
 > `core_freq=850`. At stock speed, start with the 3D at 2x and go up from there.
+> Later tests on the same Pi showed that the GPU can freeze for about a second at
+> 840 MHz and above, with more than one version of the Mesa driver: use **820 or
+> less** for both, always with the same value.
 > An overclock needs good cooling and is at your own risk.
 
 Like the original, this was written with a lot of AI help.
