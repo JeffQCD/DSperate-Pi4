@@ -170,7 +170,11 @@ const char* kUsage =
     "                  cheats, screenshots, fast forward, frameskip, panel effects, achievements or\n"
     "                  hotkeys, and the menus without them; the pause menu stays unless ui.pause_menu\n"
     "                  = false. Their settings read as off whatever the files say\n"
+#if DSPERATE_PI4
     "  --layout L      vertical (default) | horizontal | single | pip | dominant_v | dominant_h | side\n"
+#else
+    "  --layout L      vertical (default) | horizontal | single | pip | dominant_v | dominant_h\n"
+#endif
     "  --screen S      top (default) or bottom: the screen shown alone, large or dominant\n"
     "  --screen-gap N  pixels between the two screens in the stacked, side-by-side and dominant layouts\n"
     "                  (video.screen_gap; any whole number, a negative one overlaps them; auto pushes\n"
@@ -1243,6 +1247,7 @@ void take_quit_signals() {
 #endif
 
 
+#if DSPERATE_PI4
 // video.filter_2d as FramePresenter::Params has it.
 ds::u8 filter_2d_of(const std::string& v) {
   static const char* const names[] = {"off", "light", "strong", "lcd_grid", "ds_lite", "crt_pi", "crt_ultra"};
@@ -1250,6 +1255,7 @@ ds::u8 filter_2d_of(const std::string& v) {
   return 0;
 }
 
+#endif
 // [video] settings, re-read/re-applied from the pause menu, not just at boot.
 // parse_video() is pure (no SDL); open_displays() does the set_* calls that
 // must precede Display::open. The sink plan and dual-window order are
@@ -1260,7 +1266,9 @@ struct VideoSetup {
   ds::sdl::Display::IntScale int_scale = ds::sdl::Display::IntScale::Off;
   double grid_s = 0.0;      // 0..1 as configured
   u32    grid = 256;        // brightness kept on a seam, 0..256 (256 = off)
+#if DSPERATE_PI4
   u8     filter_2d = 0;     // 1 light, 2 strong, 3-6 a screen's pattern
+#endif
   u8     seam_blend = 0;    // 0 dark, 1 blend, 2 blend in linear light
   u8     chunky = 0;
   int    chunky_cell = -1;
@@ -1275,7 +1283,11 @@ struct VideoSetup {
   int    upper_display = 0, lower_display = 1;   // dual-window: SDL display per physical panel
 };
 
+#if DSPERATE_PI4
 constexpr const char* kDefaultLayoutCycle = "vertical,horizontal,single,pip,dominant_v,dominant_h,side";
+#else
+constexpr const char* kDefaultLayoutCycle = "vertical,horizontal,single,pip,dominant_v,dominant_h";
+#endif
 
 // "vertical, pip" -> modes in file order, duplicates kept. Unknown name
 // fails the parse. `out` may come back empty; caller decides what that means.
@@ -1320,7 +1332,9 @@ bool parse_video(const ds::sdl::Config& cfg, VideoSetup& vs) {
   vs.grid_s = std::min(1.0, std::max(0.0, cfg.real("video.lcd_grid", 0.0)));
   vs.grid = static_cast<u32>(std::lround((1.0 - vs.grid_s) * 256.0));
   vs.seam_blend = 0;
+#if DSPERATE_PI4
   vs.filter_2d = filter_2d_of(cfg.str("video.filter_2d", "off"));
+#endif
   {
     const std::string sm = cfg.str("video.seam", "dark");
     if (sm == "blend") vs.seam_blend = 1; else if (sm == "blend_linear") vs.seam_blend = 2;
@@ -1388,7 +1402,9 @@ bool open_displays(const VideoSetup& vs, ds::sdl::Display& display, ds::sdl::Dis
     display.set_chunky(vs.chunky != 0, vs.chunky_cell); display2.set_chunky(vs.chunky != 0, vs.chunky_cell);
     display.set_grid_strength(vs.linear ? 0.0 : vs.grid_s); display2.set_grid_strength(vs.linear ? 0.0 : vs.grid_s);
     display.set_seam_blend(vs.seam_blend); display2.set_seam_blend(vs.seam_blend);
+#if DSPERATE_PI4
     display.set_filter_2d(vs.filter_2d); display2.set_filter_2d(vs.filter_2d);
+#endif
     display.set_integer_scale(vs.int_scale); display2.set_integer_scale(vs.int_scale);
     if (keep) { display.set_layout(vs.layout); display2.set_layout(vs.layout); }
     else if (!display.open("DSperate", vs.scale, vs.fullscreen, vs.linear, vs.vsync, vs.layout, 0, vs.upper_display) ||
@@ -1404,7 +1420,9 @@ bool open_displays(const VideoSetup& vs, ds::sdl::Display& display, ds::sdl::Dis
   display.set_integer_scale(vs.int_scale);
   display.set_grid_strength(vs.linear ? 0.0 : vs.grid_s);
   display.set_seam_blend(vs.seam_blend);
+#if DSPERATE_PI4
   display.set_filter_2d(vs.filter_2d);
+#endif
   display.set_small_screen_fx(vs.small_screen_fx);
   if (!vs.linear) display.set_disp_grid(static_cast<u8>(((256 - vs.grid) * 255) / 256));
   if (keep) { display.set_layout(vs.layout); return true; }
@@ -2016,8 +2034,13 @@ static int run(int argc, char** argv) {
     if (!dsi_hle && !dsi_card) { dsi_title = rom; rom = nullptr; }
   }
   auto apply_cli = [&] { for (const char* k : {"paths.bios9", "paths.bios7", "paths.firmware", "paths.saves", "paths.states", "video.scale", "video.dual_window", "video.layout", "video.screen", "video.pip_alpha", "video.screen_gap", "video.dominant_ratio", "video.dominant_threshold", "video.small_screen_fx", "video.integer_scale",
+#if DSPERATE_PI4
                                               "video.fullscreen", "video.linear", "video.lcd_grid", "video.colour", "video.chunky", "video.chunky_threshold", "video.chunky_cell", "video.seam", "video.filter_2d", "video.sink", "video.disp", "video.fbdev", "video.gpu_present", "video.vsync", "audio.enabled", "audio.volume",
                                               "audio.mic", "emu.jit", "emu.timing", "emu.speed", "emu.limiter", "emu.pacing", "audio.buffer_size", "audio.latency_frames", "audio.hw_filter", "emu.frameskip", "emu.frameskip_mode", "emu.frameskip_capture", "video.aa", "video.gpu3d", "video.gpu3d_scale", "video.gpu3d_textures", "cart.preload", "emu.autosave_png", "emu.autoload", "cheevos.enabled", "cheevos.token_file", "cheevos.username"}) if (cli.has(k)) cfg.set(k, cli.str(k)); };
+#else
+                                              "video.fullscreen", "video.linear", "video.lcd_grid", "video.colour", "video.chunky", "video.chunky_threshold", "video.chunky_cell", "video.seam", "video.sink", "video.disp", "video.fbdev", "video.gpu_present", "video.vsync", "audio.enabled", "audio.volume",
+                                              "audio.mic", "emu.jit", "emu.timing", "emu.speed", "emu.limiter", "emu.pacing", "audio.buffer_size", "audio.latency_frames", "audio.hw_filter", "emu.frameskip", "emu.frameskip_mode", "emu.frameskip_capture", "video.aa", "video.gpu3d", "video.gpu3d_scale", "cart.preload", "emu.autosave_png", "emu.autoload", "cheevos.enabled", "cheevos.token_file", "cheevos.username"}) if (cli.has(k)) cfg.set(k, cli.str(k)); };
+#endif
   apply_cli();
   const std::string bios9 = cfg.str("paths.bios9"), bios7 = cfg.str("paths.bios7");
   const std::string dsi_fw = cfg.str("paths.dsi_firmware");
@@ -2617,10 +2640,10 @@ sdl_ready:
       display.finish_views();
       if (dual_window) display2.finish_views();
       ds::sdl::Display::CanvasView cv;
-      if (on_canvas && display.ui_canvas(cv)) {
+      if (on_canvas && display.canvas(cv)) {
         paint(ds::sdl::Canvas{cv.px, cv.pitch, cv.w, cv.h});
         // Whole canvas: nothing else redraws the letterbox around it.
-        display.ui_draw_all();
+        display.note_canvas_draw_all();
       }
       display.present();
       if (dual_window) display2.present();
@@ -2628,9 +2651,9 @@ sdl_ready:
     } else {
       // GPU present scales on its own: the overlay goes on its plane, as the pause menu's does.
       ds::sdl::Display::CanvasView cv;
-      if (on_canvas && display.ui_canvas(cv)) {
+      if (on_canvas && display.canvas(cv)) {
         paint(ds::sdl::Canvas{cv.px, cv.pitch, cv.w, cv.h});
-        display.ui_draw_all();
+        display.note_canvas_draw_all();
       }
       display.draw(fb);
       if (dual_window) display2.draw(fb);
@@ -2685,7 +2708,9 @@ sdl_ready:
     apply_aa(nds, cfg.str("video.aa", "false"));   // before the raster starts: its MSAA is fixed at creation
     gpu3d_scale2_asked = gpu3d_scale2_now(scale2_of(cfg.real("video.gpu3d_scale", 1.0)), display, display2, dual_window);
     nds.gpu3d.renderer().set_gpu_scale2(gpu3d_scale2_asked);   // and its scale
+#if DSPERATE_PI4
     if (!std::getenv("DS_TEX_SCALE")) nds.gpu3d.renderer().set_texture_scale(static_cast<ds::u32>(std::clamp(cfg.real("video.gpu3d_textures", 1.0), 1.0, 4.0)));
+#endif
     if (want) warm_gpu3d(nds.gpu3d.renderer().aa(), std::max(gpu3d_scale2_asked, scale2_of(cfg.real("video.gpu3d_scale", 1.0))), false);   // a first launch compiles its shaders: said on screen
     if (want) { std::string why; if (!nds.gpu3d.renderer().set_gpu(true, &why)) { std::fprintf(stderr, "gpu3d: unavailable (%s), drawing on the CPU\n", why.c_str()); gpu3d_refused = why.empty() ? "?" : why; } else std::fprintf(stderr, "gpu3d: on (%s)\n", nds.gpu3d.renderer().gpu_api()); }
   }
@@ -3741,6 +3766,7 @@ sdl_ready:
       apply(key, value);
       // The slot-2 prompt's answer is kept per game whatever SAVE PER GAME says;
       // the menu language is global whatever it says (it is set before a game's file is read).
+#if DSPERATE_PI4
       keep(key, value);
     }
 
@@ -3800,13 +3826,22 @@ sdl_ready:
       const std::string v = cfg.str(k, def ? def : "");
       if (k == "video.layout") pending_mode = v;
       apply(k.c_str(), v);
+#else
+      const bool game_only = std::strcmp(key, "slot2.ask") == 0;
+      const bool global_only = std::strcmp(key, "ui.language") == 0 || std::strcmp(key, "emu.brightness") == 0;   // the console's, not a game's
+      const std::string& path = (per_game || game_only) && !global_only && !game_ini.empty() ? game_ini : global_ini;
+      if (!ds::sdl::Config::store(path, key, value))
+        std::fprintf(stderr, "settings: cannot write %s\n", path.c_str());
+#endif
     }
 
     bool reopen_wanted = false, layout_wanted = false, fullscreen_wanted = false;
     std::function<void()> relayout;
     std::function<void()> refullscreen;
     void commit() override {
+#if DSPERATE_PI4
       own_of.clear();
+#endif
       // Layout first: reopen carries the live layout across.
       if (layout_wanted) { layout_wanted = false; relayout(); }
       if (fullscreen_wanted) { fullscreen_wanted = false; refullscreen(); }
@@ -3844,10 +3879,24 @@ sdl_ready:
       if (!ok) return false;   // what runs stays as it is; the menu says the files are not all gone
       bool input_keys = false;
       for (const std::string& k : game.keys()) {
+#if DSPERATE_PI4
         input_keys |= !(cli && cli->has(k)) && (k.rfind("keys.", 0) == 0 || k.rfind("pad.", 0) == 0 || k.rfind("hotkeys.", 0) == 0 || k.rfind("padhotkeys.", 0) == 0);
         fall_back(k, global);
+#else
+        if (cli && cli->has(k)) continue;
+        if (global.has(k)) cfg.set(k, global.str(k)); else cfg.unset(k);
+        input_keys |= k.rfind("keys.", 0) == 0 || k.rfind("pad.", 0) == 0 || k.rfind("hotkeys.", 0) == 0 || k.rfind("padhotkeys.", 0) == 0;
+        const ds::sdl::Setting* s = ds::sdl::find_setting(k.c_str());
+        const char* def = k == "video.layout_cycle" ? kDefaultLayoutCycle : s ? s->def : nullptr;
+        if (!cfg.has(k) && !def) continue;   // no value to go back to here: the next launch reads it
+        const std::string v = cfg.str(k, def ? def : "");
+        if (k == "video.layout") pending_mode = v;
+        apply(k.c_str(), v);
+#endif
       }
+#if DSPERATE_PI4
       own_of.clear();
+#endif
       if (input_keys) reconfigure_input();
       return ok;
     }
@@ -3977,31 +4026,52 @@ sdl_ready:
           value.compare(0, 4, "mod+") == 0)
         value = value.substr(4);
       cfg.set(key, value);
+#if DSPERATE_PI4
       keep(key, value);
+#else
+      const std::string& path = per_game && !game_ini.empty() ? game_ini : global_ini;
+      if (!ds::sdl::Config::store(path, key, value))
+        std::fprintf(stderr, "settings: cannot write %s\n", path.c_str());
+#endif
       // Re-read the lot: configure() resolves the modifier, chords, collisions.
       reconfigure_input();
     }
 
     void reset_bindings(bool pad) override {
       const int nb = ds::sdl::Input::button_count();
+#if !DSPERATE_PI4
+      const std::string& path = per_game && !game_ini.empty() ? game_ini : global_ini;
+#endif
       for (int i = 0; i < nb; ++i) {
         const std::string k = (pad ? "pad." : "keys.") + std::string(ds::sdl::Input::button_name(i));
         const char* v = pad ? ds::sdl::Input::pad_default(i) : ds::sdl::Input::key_default(i);
         cfg.set(k, v);
+#if DSPERATE_PI4
         keep(k, v);
+#else
+        ds::sdl::Config::store(path, k, v);
+#endif
       }
       for (int a = 0; a < ds::sdl::Input::action_count(); ++a)
         for (int slot = 0; slot < ds::sdl::Input::HOT_SLOTS; ++slot) {
           const std::string k = (pad ? "padhotkeys." : "hotkeys.") + std::string(ds::sdl::action_name(static_cast<ds::sdl::Action>(a))) + ds::sdl::Input::hot_suffix(slot);
           const char* v = slot ? "none" : pad ? ds::sdl::Input::pad_hot_default(a) : ds::sdl::Input::key_hot_default(a);
           cfg.set(k, v);
+#if DSPERATE_PI4
           keep(k, v);
+#else
+          ds::sdl::Config::store(path, k, v);
+#endif
         }
       for (int j = 0; j < extra_count(pad); ++j) {
         const char* k = extra_key(extra_at(pad, j), pad);
         const char* v = extra_default(k, pad, cfg);
         cfg.set(k, v);
+#if DSPERATE_PI4
         keep(k, v);
+#else
+        ds::sdl::Config::store(path, k, v);
+#endif
       }
       reconfigure_input();
     }
@@ -4128,15 +4198,21 @@ sdl_ready:
         return vs.dual_window ? tr("NOT WITH TWO WINDOWS") : "";
       case ds::sdl::Dep::Pip:
         return pip ? "" : tr("PIP LAYOUT ONLY");
+#if DSPERATE_PI4
       case ds::sdl::Dep::Corner:
         return pip || mode == Disp::Mode::Side ? "" : tr("PIP AND SIDE LAYOUTS ONLY");
+#endif
       case ds::sdl::Dep::PipTouchHold:
         if (!pip) return tr("PIP LAYOUT ONLY");
         return l.pip_alpha < 1.0 ? "" : tr("ONLY WHEN THE PIP FADES");
       case ds::sdl::Dep::Dominant:
         return dominant ? "" : tr("DOMINANT LAYOUTS ONLY");
       case ds::sdl::Dep::SmallScreen:
+#if DSPERATE_PI4
         if (!pip && !dominant && mode != Disp::Mode::Side) return tr("PIP AND DOMINANT LAYOUTS ONLY");
+#else
+        if (!pip && !dominant) return tr("PIP AND DOMINANT LAYOUTS ONLY");
+#endif
         return panel_effects() ? "" : tr("THIS SCREEN SCALES IN HARDWARE");
       case ds::sdl::Dep::DominantThreshold:
         if (!dominant) return tr("DOMINANT LAYOUTS ONLY");
@@ -4168,11 +4244,13 @@ sdl_ready:
         return backlight_live ? "" : tr("ONLY WHEN DSPERATE RUNS THE BACKLIGHTS");
       case ds::sdl::Dep::SolarSensor:
         return nds.gba_cart() && nds.gba_cart()->solar_sensor() ? "" : tr("NO BOKTAI CARTRIDGE IN SLOT 2");
+#if DSPERATE_PI4
       case ds::sdl::Dep::Filter2d:
         return display.filter_2d_supported() ? "" : tr("ONLY ON THE RASPBERRY PI'S GPU, WITH THE VULKAN PRESENT");
       case ds::sdl::Dep::Gpu3dTextures:
         if (*nds.gpu3d.renderer().gpu_api() && !nds.gpu3d.renderer().texture_scale_supported()) return tr("ONLY ABOVE 1X, ON THE RASPBERRY PI'S GPU");
         [[fallthrough]];
+#endif
       case ds::sdl::Dep::Gpu3dScale: {
         // What gpu3d_scale2_now() holds the raster to 1x for, said on the row. The config for what the menu can
         // change (so a row just set greys this one at once), the display for the rest.
@@ -4201,9 +4279,15 @@ sdl_ready:
   host.display2 = dual_window ? &display2 : nullptr;
   host.cli = &cli;
   host.reopen = [&] { reopen_display(); };
-  // The layout hotkeys keep what they changed where the menu keeps that setting, as a menu change would be.
+  // The layout hotkeys keep what they changed where the menu's SAVE TO says, as a menu change would be.
   auto store_hotkey_layout = [&](const char* key, const std::string& value) {
+#if DSPERATE_PI4
     host.keep(key, value);
+#else
+    const std::string& path = host.save_per_game() ? session.game_ini : global_ini;
+    if (!ds::sdl::Config::store(path, key, value)) std::fprintf(stderr, "settings: cannot write %s\n", path.c_str());
+    else VLOG("settings: %s = %s kept in %s\n", key, value.c_str(), path.c_str());
+#endif
   };
   // Whole layout re-read from the config in one go. Mode is the LAYOUT
   // row's pending choice if one was made, else the live one (a hotkey or
@@ -4298,8 +4382,10 @@ sdl_ready:
       if (*nds.gpu3d.renderer().gpu_api()) warm_gpu3d(nds.gpu3d.renderer().aa(), gpu3d_scale2, true);
       return;
     }
+#if DSPERATE_PI4
     if (is("video.gpu3d_textures")) { nds.gpu3d.renderer().set_texture_scale(static_cast<ds::u32>(std::max(1, std::atoi(v.c_str())))); return; }
     if (is("video.filter_2d")) { display.set_filter_2d(filter_2d_of(v)); display2.set_filter_2d(filter_2d_of(v)); return; }
+#endif
     if (is("video.gpu_present")) { host.reopen_wanted = true; return; }
     if (is("video.fps")) { fps_osd = on; if (on && !show_fps) { fps_mark = SDL_GetPerformanceCounter(); emu_ticks = draw_ticks = wait_ticks = 0; } return; }
     if (is("video.pip_touch_hold")) { pip_touch_hold = std::max(0, std::atoi(v.c_str())); return; }
@@ -5271,9 +5357,9 @@ sdl_ready:
           display.finish_views();
           if (dual_window) display2.finish_views();
           ds::sdl::Display::CanvasView cv;
-          if (on_canvas && display.ui_canvas(cv)) {
+          if (on_canvas && display.canvas(cv)) {
             menu.draw(ds::sdl::Canvas{cv.px, cv.pitch, cv.w, cv.h});
-            display.ui_draw_all();
+            display.note_canvas_draw_all();
           }
           display.present();
           if (dual_window) display2.present();
@@ -5284,9 +5370,9 @@ sdl_ready:
           set_scale_targets(target, false);
         } else {
           ds::sdl::Display::CanvasView cv;
-          if (on_canvas && display.ui_canvas(cv)) {
+          if (on_canvas && display.canvas(cv)) {
             menu.draw(ds::sdl::Canvas{cv.px, cv.pitch, cv.w, cv.h});
-            display.ui_draw_all();
+            display.note_canvas_draw_all();
           }
           display.draw(fb);
           if (dual_window) display2.draw(fb);
@@ -5549,8 +5635,10 @@ sdl_ready:
       // The raster follows the setting and the windows (rebuilt at its next frame; frames in between show at the old scale).
       {
         ds::gpu::Renderer3D& r3 = nds.gpu3d.renderer();
+#if DSPERATE_PI4
         const ds::u32 layer = *r3.gpu_api() ? gpu3d_scale2 : 2;   // the setting: the views are laid out for it, then hold the raster to their size
         display.set_layer_scale2(layer); if (dual_window) display2.set_layer_scale2(layer);
+#endif
         const ds::u32 want = gpu3d_scale2_now(gpu3d_scale2, display, display2, dual_window);
         if (want != gpu3d_scale2_asked) {
           if (*r3.gpu_api()) warm_gpu3d(r3.aa(), want, paused);
@@ -5854,7 +5942,11 @@ sdl_ready:
         const Disp::Layout& cl = display.current_layout();
         double ratio = 1.0;
         if (!dual_window && cl.mode == Disp::Mode::Pip && cl.primary == 0) ratio = cl.pip;
+#if DSPERATE_PI4
         else if (!dual_window && (cl.mode == Disp::Mode::DominantV || cl.mode == Disp::Mode::DominantH || cl.mode == Disp::Mode::Side) && cl.primary == 0) ratio = display.dominant_ratio();
+#else
+        else if (!dual_window && (cl.mode == Disp::Mode::DominantV || cl.mode == Disp::Mode::DominantH) && cl.primary == 0) ratio = display.dominant_ratio();
+#endif
         if (ratio < 1.0) cursor_size *= std::clamp(static_cast<int>(1.0 / ratio + 0.5), 1, 4);
       }
       const bool slot_osd = slot_shown > 0;
@@ -5876,13 +5968,13 @@ sdl_ready:
         display.finish_views();
         if (dual_window) display2.finish_views();
         ds::sdl::Display::CanvasView cv;
-        if (display.canvas_capable() && display.ui_canvas(cv)) {
+        if (display.canvas_capable() && display.canvas(cv)) {
           const ds::sdl::Canvas c{cv.px, cv.pitch, cv.w, cv.h};
           // Nothing repaints the letterbox, so each overlay must note what it covered.
-          const auto note = [&](const ds::sdl::Rect& r) { display.ui_draw(r.x, r.y, r.w, r.h); };
+          const auto note = [&](const ds::sdl::Rect& r) { display.note_canvas_draw(r.x, r.y, r.w, r.h); };
           if (slot_osd) note(draw_label(c, slot_text.c_str(), false));
           if (fps_field) note(draw_label(c, fps_text.c_str(), true));
-          if (menu_over_live) { menu.draw(c); display.ui_draw_all(); }
+          if (menu_over_live) { menu.draw(c); display.note_canvas_draw_all(); }
           // Toast's area must be handed back even the frame it stops drawing.
           if (toast_on()) {
             draw_toast_on(c);
@@ -5980,14 +6072,14 @@ sdl_ready:
         // Overlay layer where there is one: labels go on the panel's own pixels.
         ds::sdl::Display::CanvasView ocv;
         const bool want_osd = slot_osd || fps_field || toast_on() || menu_over_live;
-        const bool osd_on_canvas = display.canvas_capable() && want_osd && display.ui_canvas(ocv);
+        const bool osd_on_canvas = display.canvas_capable() && want_osd && display.canvas(ocv);
         if (osd_on_canvas) {
           const ds::sdl::Canvas c{ocv.px, ocv.pitch, ocv.w, ocv.h};
-          const auto note = [&](const ds::sdl::Rect& r) { display.ui_draw(r.x, r.y, r.w, r.h); };
+          const auto note = [&](const ds::sdl::Rect& r) { display.note_canvas_draw(r.x, r.y, r.w, r.h); };
           if (slot_osd) note(draw_label(c, slot_text.c_str(), false));
           if (fps_field) note(draw_label(c, fps_text.c_str(), true));
-          if (toast_on()) { draw_toast_on(c); display.ui_draw_all(); }
-          if (menu_over_live) { menu.draw(c); display.ui_draw_all(); }
+          if (toast_on()) { draw_toast_on(c); display.note_canvas_draw_all(); }
+          if (menu_over_live) { menu.draw(c); display.note_canvas_draw_all(); }
         }
         // After the cursor, so overlays on the bottom screen keep the crosshair.
         if (!osd_on_canvas && want_osd) {

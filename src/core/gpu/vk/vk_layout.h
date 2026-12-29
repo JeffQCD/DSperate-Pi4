@@ -51,10 +51,6 @@ using uint = u32;
 // that does not fit (32 texels on 31 pixels) is dropped somewhere else (Pokemon White's trainer: the second row
 // of the hat, where the DS drops the last, empty one). At 1x the vertex stage draws it the DS's way.
 #define DS_PF_SPRITE      0x0400u
-// The texture at tex_offset is at twice, or four times, tex_w x tex_h (tex_upscale.h): the V3D path's vertex stage
-// alone knows it.
-#define DS_PF_TEX2X       0x0800u
-#define DS_PF_TEX4X       0x1000u
 
 // Shadow mask RUN INDEX, per polygon per scanline. The DS clears the stencil
 // per-scanline at the start of a mask run, but a tiled raster can't see that
@@ -84,7 +80,7 @@ struct GpuPoly {
   uint   tex_w, tex_h;  // decoded texture dimensions, texels
   uint   flags;         // DS_PF_*
   DS_INT ytop, ybot;    // screen scanline range, inclusive
-  uint   span_base;     // DS_SPAN_NONE; the V3D path: the vertex slot of the fan's centre (vk_lean.cpp Impl::lite)
+  uint   span_base;     // unused: DS_SPAN_NONE
   uint   vbot;          // slot of the bottom vertex (unused by the lean path)
   DS_INT xmin, xmax;    // screen x bounds, for the binning pass
   uint   row_base;      // lean path: the polygon's s range, min | max << 16, each + 32768 (the fragment stage's clamp)
@@ -130,7 +126,7 @@ struct GpuFrame {
   uint   nrows;         // unused (0)
   uint   flags;         // DS_FF_*
   uint   flags2;        // DS_FF2_* (flags is full: bits 16-31 are the shadow run)
-  // GL raster, W-buffered frames under DS_WCLIP (and the Vulkan one's V3D path, vk_lean.cpp): the clip z carries
+  // GL raster, W-buffered frames under DS_WCLIP: the clip z carries
   // wscale / w (float bits), wscale a little under the frame's nearest w, so
   // the scene fills the clip range and the far end keeps its precision.
   uint   wscale;

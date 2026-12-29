@@ -114,6 +114,7 @@ void Display::rotate_out(u32* dst, u32 dst_pitch) const {
 void Display::presented_size(int& w, int& h) const {
   SDL_GetWindowSize(win_, &w, &h);
   if (turned_) std::swap(w, h);
+#if DSPERATE_PI4
   scale_canvas(w, h);
 }
 
@@ -149,6 +150,7 @@ void Display::from_window(int& x, int& y) const {
   int w = out_->width(), h = out_->height();
   if (turned_) std::swap(w, h);
   if (ww > 0 && wh > 0) { x = x * w / ww; y = y * h / wh; }
+#endif
 }
 
 void Display::output_size(int& w, int& h) const {
@@ -162,9 +164,14 @@ bool verbose() { static const bool v = std::getenv("DS_VERBOSE") != nullptr; ret
 } // namespace
 
 double Display::dominant_ratio() const {
+#if DSPERATE_PI4
   const bool side = layout_.mode == Mode::Side;
   if (!side && layout_.mode != Mode::DominantV && layout_.mode != Mode::DominantH) return 1.0;
   if (!side && !layout_.dominant_auto) return layout_.dominant;
+#else
+  if (layout_.mode != Mode::DominantV && layout_.mode != Mode::DominantH) return 1.0;
+  if (!layout_.dominant_auto) return layout_.dominant;
+#endif
   const int p = layout_.primary, q = 1 - p;
   return views_[p].rect.w > 0 ? static_cast<double>(views_[q].rect.w) / views_[p].rect.w : layout_.dominant_min;
 }
@@ -526,8 +533,12 @@ void Display::sync() const {
   job_ = 0;
 }
 
+#if DSPERATE_PI4
 // The sink at the size the settings now ask for (presented_size). False: it was lost.
 bool Display::fit_gpu() {
+#else
+bool Display::prepare_gpu(GpuFrame& f) {
+#endif
   int w = 0, h = 0;
   presented_size(w, h);
   switch (gpu_->fit(win_, w, h)) {
@@ -539,27 +550,34 @@ bool Display::fit_gpu() {
     case FramePresenter::Fit::Changed: layout(); break;
     case FramePresenter::Fit::Same: break;
   }
+#if DSPERATE_PI4
   return true;
 }
 
 bool Display::prepare_gpu(GpuFrame& f) {
   if (!fit_gpu()) return false;
+#endif
   FramePresenter::Params& p = f.params;
   out_size(p.lw, p.lh);
   for (int i = 0; i < nviews_; ++i) f.v[i] = FramePresenter::View{views_[i].screen, views_[i].rect, views_[i].shown, !views_[i].direct, grid_on(views_[i].screen), plain_screen(views_[i].screen)};
   f.n = nviews_;
   p.rot = rot_; p.inset_alpha = inset_alpha_; p.linear = linear_;
+#if DSPERATE_PI4
   p.filter_2d = src_gpu_ ? 0 : filter_2d_;
+#endif
   p.seam_blend = src_gpu_ ? 0 : seam_blend_;   // cells at source: their seams were the core's to draw
   p.colour = colour_;
   p.drawn = frontend::Rect{canvas_drawn_.x, canvas_drawn_.y, canvas_drawn_.w, canvas_drawn_.h};
   p.grid = grid_strength_ > 0.0 ? static_cast<u32>(std::lround((1.0 - grid_strength_) * 256.0)) : 256u;
+#if DSPERATE_PI4
   if (p.drawn.w <= 0 || p.drawn.h <= 0) split_views(f);
+#endif
   canvas_drawn_ = SDL_Rect{0, 0, 0, 0};
   f.p = gpu_.get();
   return true;
 }
 
+#if DSPERATE_PI4
 // Two screens of different sizes are one picture for the GPU, drawn at a size between what each would need and
 // enlarged as a whole. Where the display controller places each on its own, the large one is drawn at its 3D layer's
 // size and the small one at a whole multiple of the DS's that is about its own; nothing is drawn around them.
@@ -606,6 +624,7 @@ void Display::split_views(GpuFrame& f) const {
   p.parts = 2;
 }
 
+#endif
 bool Display::merge3d_ok() const { return merge3d_block() == MergeBlock::None; }
 
 Display::MergeBlock Display::merge3d_block() const {
@@ -1053,7 +1072,11 @@ void Display::clear_margins(u32* px, u32 pitch, int w, int h) const {
 
 // Accumulated into one rect for the frame (a modal page and a corner label
 // are the two cases; a union costs a few cleared pixels, saves a list).
+#if DSPERATE_PI4
+void Display::note_panel_draw(int x, int y, int w, int h) {
+#else
 void Display::note_canvas_draw(int x, int y, int w, int h) {
+#endif
   if (w <= 0 || h <= 0) return;
   if (canvas_drawn_.w == 0 || canvas_drawn_.h == 0) { canvas_drawn_ = SDL_Rect{x, y, w, h}; return; }
   const int x0 = std::min(canvas_drawn_.x, x), y0 = std::min(canvas_drawn_.y, y);
@@ -1215,12 +1238,18 @@ bool Display::canvas_capable() const {
   return scaled_;   // else the canvas is the frame itself; SDL_Renderer has none
 }
 
+#if DSPERATE_PI4
+bool Display::panel_canvas(CanvasView& out) const {
+#else
 bool Display::canvas(CanvasView& out) const {
+#endif
   sync();
   if (gpu_) {
+#if DSPERATE_PI4
     // Before the overlay is handed out, not at the draw: a setting changed from the menu can change the output's size
     // (scale_canvas), and the menu was then painted at the new one in a buffer of the old one, which the draw replaced.
     if (!const_cast<Display*>(this)->fit_gpu()) return false;
+#endif
     int lw = 0, lh = 0;
     if (!out_size(lw, lh)) return false;
     u32* px = gpu_->overlay(lw, lh);
@@ -1242,19 +1271,20 @@ bool Display::canvas(CanvasView& out) const {
   return true;
 }
 
-bool Display::ui_canvas(CanvasView& out) {
+#if DSPERATE_PI4
+bool Display::canvas(CanvasView& out) {
   static const bool upright = std::getenv("DS_UI_UPRIGHT") && std::getenv("DS_UI_UPRIGHT")[0] == '1';
   ui_turned_ = false;
-  if (!upright || !gpu_ || !rotated()) return canvas(out);
-  if (!canvas(ui_view_)) return false;
+  if (!upright || !gpu_ || !rotated()) return panel_canvas(out);
+  if (!panel_canvas(ui_view_)) return false;
   ui_stage_.resize(static_cast<size_t>(ui_view_.w) * ui_view_.h);
   ui_turned_ = true;
   out = CanvasView{ui_stage_.data(), static_cast<u32>(ui_view_.h), ui_view_.h, ui_view_.w};
   return true;
 }
 
-void Display::ui_draw(int x, int y, int w, int h) {
-  if (!ui_turned_) { note_canvas_draw(x, y, w, h); return; }
+void Display::note_canvas_draw(int x, int y, int w, int h) {
+  if (!ui_turned_) { note_panel_draw(x, y, w, h); return; }
   const int lw = ui_view_.w, lh = ui_view_.h;
   const int x0 = std::max(0, x), y0 = std::max(0, y), x1 = std::min(lh, x + w), y1 = std::min(lw, y + h);
   if (x0 >= x1 || y0 >= y1) return;
@@ -1268,10 +1298,11 @@ void Display::ui_draw(int x, int y, int w, int h) {
       s[px] = 0;
     }
   }
-  if (rot_ == 270) note_canvas_draw(lw - y1, x0, y1 - y0, x1 - x0);
-  else note_canvas_draw(y0, lh - x1, y1 - y0, x1 - x0);
+  if (rot_ == 270) note_panel_draw(lw - y1, x0, y1 - y0, x1 - x0);
+  else note_panel_draw(y0, lh - x1, y1 - y0, x1 - x0);
 }
 
+#endif
 void Display::present() {
   struct NoteShown { ~NoteShown() { note_shown(); } } note_shown_on_exit;
   sync();

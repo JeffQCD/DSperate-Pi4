@@ -457,15 +457,23 @@ int alloc(size_t len, const std::function<bool(int fd)>& usable, const char* tag
     if (fd >= 0) {
       if (usable(fd)) return fd;
       ::close(fd);
-      // The system heap's pages may be in one piece for the first buffer, by chance, and not for this one: a
-      // display controller without an IOMMU (the Pi's) takes the first alone. The next source that imports is used.
       std::fprintf(stderr, "%s: %s: buffer rejected\n", tag, g_chosen.c_str());
+#if DSPERATE_PI4
     } else {
       std::fprintf(stderr, "%s: %s: alloc: %s\n", tag, g_chosen.c_str(), std::strerror(errno));
       // A small CMA pool (ROCKNIX gives RK356x 32 MiB) runs dry at two
       // fullscreen panels; the next source that imports takes over the pin.
       if (errno != ENOMEM) return -1;
+#else
+      return -1;
+#endif
     }
+#if !DSPERATE_PI4
+    std::fprintf(stderr, "%s: %s: alloc: %s\n", tag, g_chosen.c_str(), std::strerror(errno));
+    // A small CMA pool (ROCKNIX gives RK356x 32 MiB) runs dry at two
+    // fullscreen panels; the next source that imports takes over the pin.
+    if (errno != ENOMEM) return -1;
+#endif
     exhausted = g_chosen;
   }
 

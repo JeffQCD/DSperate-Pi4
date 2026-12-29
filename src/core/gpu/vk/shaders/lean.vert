@@ -17,6 +17,9 @@
 #extension GL_GOOGLE_include_directive : require
 #define DS_GLSL 1
 #include "vk_layout.h"
+#ifdef DS_V3D
+#include "pi4_layout.h"
+#endif
 layout(std430, binding = 0) readonly buffer Polys { GpuPoly polys[]; };
 layout(std430, binding = 1) readonly buffer Verts { GpuVert verts[]; };
 layout(std430, binding = 3) readonly buffer Post { GpuPost ps; };
