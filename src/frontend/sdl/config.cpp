@@ -3,6 +3,9 @@
 #include <cerrno>
 #include <cstring>
 #include "config.h"
+#if DSPERATE_PI4
+#include "config_pi4.h"
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -135,6 +138,7 @@ bool Config::flag(const std::string& key, bool def) const {
   return def;
 }
 
+#if DSPERATE_PI4
 bool Config::erase(const std::string& file, const std::string& key) {
   std::string path = file;
   if (char* real = ::realpath(file.c_str(), nullptr)) { path = real; std::free(real); }
@@ -162,6 +166,7 @@ bool Config::erase(const std::string& file, const std::string& key) {
   return true;
 }
 
+#endif
 bool Config::store(const std::string& file, const std::string& key, const std::string& value) {
   // Through a link to the file it names: the replacement must not take the link's place.
   std::string path = file;
@@ -215,8 +220,14 @@ bool Config::store(const std::string& file, const std::string& key, const std::s
 
 void Config::write_default(const std::string& path, bool force) {
   if (!force && std::ifstream(path)) return;
+#if DSPERATE_PI4
+  std::ofstream file(path);
+  if (!file) return;
+  std::ostringstream f;
+#else
   std::ofstream f(path);
   if (!f) return;
+#endif
   f <<
 R"(# DSperate settings. Command-line flags override this file. Two files next
 # to it override it for one game: games/<rom name>.ini (the ROM's filename
@@ -338,8 +349,8 @@ R"(# DSperate settings. Command-line flags override this file. Two files next
 [video]
 # scale = 2                     # window size, in DS pixels
 # fullscreen = false
-# layout = vertical             # vertical | horizontal | single | pip | dominant_v | dominant_h | side
-# layout_cycle = vertical,horizontal,single,pip,dominant_v,dominant_h,side   # what the layout hotkeys step through
+# layout = vertical             # vertical | horizontal | single | pip | dominant_v | dominant_h
+# layout_cycle = vertical,horizontal,single,pip,dominant_v,dominant_h   # what the layout hotkeys step through
 # screen = top                  # top | bottom: the screen shown alone (single), large (pip) or dominant;
                                 # with dual_window, the one on the upper panel
 # pip_corner = br               # tl | tr | bl | br: where the pip inset sits
@@ -406,16 +417,6 @@ R"(# DSperate settings. Command-line flags override this file. Two files next
                                 # Vulkan raster with gpu_present; anywhere else the raster stays at 1x.
                                 # Where a view is smaller than the scale asked for, the raster draws
                                 # at the half step at or above the view's (a 640x480 view: 2.5)
-# gpu3d_textures = 1            # above 1x, the 3D's textures redrawn at up to 2 or 4 times their size, any game's:
-                                # edges followed, gradients smoothed. Each is made once, on a thread of
-                                # its own, and kept in memory; until then the game's own shows. The
-                                # Vulkan raster on Broadcom's V3D (Raspberry Pi 4) alone
-# filter_2d = off               # the 2D art's steps smoothed as the frame is shown, any game's: off | light (45 degree
-                                # edges) | strong (flatter slopes too). The 3D keeps its own picture. Or, instead of
-                                # that, the look of a screen over the whole picture: lcd_grid (a dark line round each
-                                # pixel) | ds_lite (its three-colour stripes and its colours; heavier) | crt_pi (a flat
-                                # television's soft lines) | crt_ultra (its beams, mask and glow; heavier). It stands
-                                # in for grid, seam and linear. Vulkan present on Broadcom's V3D (Raspberry Pi 4) alone
 # colour = off                  # colour correction: another screen's colours, on every route to the
                                 # panel. off | nds (the DS Phat, as ROCKNIX's lcd1x-nds-color) |
                                 # nds_lite (the DS Lite: brighter, a lighter channel bleed). With the
@@ -593,7 +594,7 @@ R"(# DSperate settings. Command-line flags override this file. Two files next
                                 # consoles) runs as a DSi, booted straight from the card. Needs the
                                 # DSi BIOS pair, and costs frame time: the DSi's CPU is twice as fast.
                                 # false: it runs as the DS game it also is. Best set in a game's own
-                                # file (the menu: "only this game"). A DSi-only card always runs as a DSi
+                                # file (the menu's SAVE TO row). A DSi-only card always runs as a DSi
 # dsi_camera_image =            # a file name in [paths] dsi_photos: the still both DSi cameras see,
                                 # cut to 4:3 from its middle. Empty: colour bars. There is no live camera
 # dsi_hide_installed = false    # --dsi-mode: hide the NAND dump's own DSiWare from the DSi Menu for
@@ -827,6 +828,11 @@ R"(# DSperate settings. Command-line flags override this file. Two files next
                                 # screenshots directory named like any other, and shows the game rather
                                 # than the notice over it
 )";
+#if DSPERATE_PI4
+  std::string text = f.str();
+  pi4::default_settings(text);
+  file << text;
+#endif
 }
 
 } // namespace ds::sdl

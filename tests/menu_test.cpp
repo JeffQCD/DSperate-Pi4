@@ -1068,6 +1068,7 @@ struct FakeHost : ds::sdl::SettingsHost {
   bool save_per_game() const override { return per_game && game; }
   void set_save_per_game(bool on) override { per_game = on && game; }
   bool has_game() const override { return game; }
+#if DSPERATE_PI4
   std::map<std::string, bool> own;      // the keys this game has its own value of
   Scope scope(const char* k) const override {
     if (!game || std::string(k) == "ui.language") return Scope::None;
@@ -1075,6 +1076,7 @@ struct FakeHost : ds::sdl::SettingsHost {
     return it != own.end() && it->second ? Scope::Game : Scope::All;
   }
   void set_scope(const char* k, Scope to) override { own[k] = to == Scope::Game; }
+#endif
 
   // The real host hides a hotkey's second row until there is something to put
   // on it, so a bind or a clear can make this list longer or shorter under the
@@ -1256,9 +1258,15 @@ void test_layout_page_rows() {
   const ds::sdl::Setting* t = ds::sdl::kLayoutSettings;
   const int n = ds::sdl::settings_count(t);
   CHECK(!std::strcmp(t[0].key, "video.layout"));
+#if DSPERATE_PI4
   CHECK(t[0].type == ds::sdl::Setting::Type::Pick && t[0].nchoices == 7);
+#else
+  CHECK(t[0].type == ds::sdl::Setting::Type::Pick && t[0].nchoices == 6);
+#endif
   CHECK(ds::sdl::display_value(t[0], "dominant_h") == "DOMINANT H");
+#if DSPERATE_PI4
   CHECK(ds::sdl::display_value(t[0], "side") == "SIDE");
+#endif
   const size_t pl = std::strlen(ds::sdl::kLayoutCyclePrefix);
   int boxes = 0;
   for (int i = 0; i < n; ++i)
@@ -1268,7 +1276,11 @@ void test_layout_page_rows() {
       CHECK(ds::sdl::display_value(t[i], "true") == "[X]");
       CHECK(ds::sdl::display_value(t[i], "false") == "[ ]");
     }
+#if DSPERATE_PI4
   CHECK(boxes == 7);
+#else
+  CHECK(boxes == 6);
+#endif
   // The host says which values a row may take; refusing "false" is how the
   // real one keeps one layout in the ring.
   struct LastTick final : FakeHost {
@@ -1876,6 +1888,7 @@ void test_save_target_switch() {
   CHECK(!h2.save_per_game());
 }
 
+#if DSPERATE_PI4
 // X on a setting makes its value this game's own, and again the one of all games; it changes no value. The
 // console's own settings, and a menu without a game, take no part.
 void test_setting_scope() {
@@ -1917,6 +1930,7 @@ void test_setting_scope() {
   CHECK(h2.own.empty());
 }
 
+#endif
 // CLEAR THIS GAME'S SETTINGS sits under the save-to switch: one A arms it, a second clears, moving off
 // disarms, and with nothing saved it does nothing.
 void test_clear_game_settings() {
@@ -2095,7 +2109,9 @@ int main() {
   test_ds_options_with_a_firmware_dump();
   test_save_target_switch();
   test_clear_game_settings();
+#if DSPERATE_PI4
   test_setting_scope();
+#endif
   test_canvas_sizes();
   test_wifi_page();
   std::printf("menu: ok\n");

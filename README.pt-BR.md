@@ -304,7 +304,7 @@ Cerca de dez minutos, e ele esquenta.
 sudo apt install git cmake ninja-build g++ pkg-config libsdl2-dev libvulkan-dev
 git clone -b v1.1.1 https://github.com/JeffQCD/DSperate-Pi4
 cd DSperate-Pi4
-cmake --preset host
+cmake --preset host -DDSPERATE_PI4=ON -DDSPERATE_CHEEVOS_VERSION=4.6.0
 cmake --build --preset host --target dsperate
 ```
 

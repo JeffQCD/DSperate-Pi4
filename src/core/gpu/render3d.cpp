@@ -2,6 +2,9 @@
 // DSperate - Nintendo DS emulator. Copyright (C) 2026 DSperate contributors.
 #include "core/gpu/gpu_timeline.h"
 #include "core/gpu/render3d.h"
+#if DSPERATE_PI4
+#include "core/gpu/vk/pi4_layout.h"
+#endif
 #include "core/gpu/vk/vk_dump.h"
 #include "core/gpu/gpu_raster.h"
 #include "core/gpu/alpha_grid.h"
@@ -3009,7 +3012,11 @@ void Renderer3D::render(const Gpu3D& gx) {
     // same decodes of its textures: that picture stands.
     bool same_tex = false;
     if (!gpu_stream_post(&same_tex)) { geom_refused_ = true; geom_drawn_ = false; return; }
+#if DSPERATE_PI4
     if (same_tex && !tex_stale() && gx.render_identical() && geom_drawn_ && gpu_frame_ && aa_ == aa_rendered_) { prof::add(prof::C_R3D_FRAMES_KEPT, 1); tl::ev("J_kept", gpu_gen_ - gpu_gen_base_, nds_.frame_count); return; }
+#else
+    if (same_tex && gx.render_identical() && geom_drawn_ && gpu_frame_ && aa_ == aa_rendered_) { prof::add(prof::C_R3D_FRAMES_KEPT, 1); tl::ev("J_kept", gpu_gen_ - gpu_gen_base_, nds_.frame_count); return; }
+#endif
     rendered_once_ = true; aa_rendered_ = aa_;
     {
       GpuJob* j = gpu_job_.get();
@@ -3036,7 +3043,11 @@ void Renderer3D::render(const Gpu3D& gx) {
       texcache_.lookup(*vm_, fmt, (p.texparam & 0xFFFF) << 3, 8u << ((p.texparam >> 20) & 7), 8u << ((p.texparam >> 23) & 7),
                        p.texpal, (p.texparam & (1 << 29)) ? 0 : 31);
     }
+#if DSPERATE_PI4
     if (texcache_.decodes_this_frame() == 0 && !(gpu_frame_ && tex_stale())) { prof::add(prof::C_R3D_FRAMES_KEPT, 1); return; }
+#else
+    if (texcache_.decodes_this_frame() == 0) { prof::add(prof::C_R3D_FRAMES_KEPT, 1); return; }
+#endif
   }
   rendered_once_ = true;
   aa_rendered_ = aa_;
@@ -3361,6 +3372,7 @@ GpuTrace g_gpu_trace;
 inline double now_ms() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 }
 
+#if DSPERATE_PI4
 // Above 1x, a narrow polygon that is part of a surface is no line: it shares a side with a polygon that is not
 // narrow, or with a narrow one that does. As a line on whole DS pixels it left its own place undrawn, and what is
 // behind the surface showed there: dots of the hair behind the head around the mouth and eyes of Style Savvy's
@@ -3443,6 +3455,7 @@ private:
   std::vector<u32> left_;
 };
 
+#endif
 // A polygon narrower than a pixel: its vertices all on one line, or nearly. The DS's raster
 // fills at least a pixel a row between a polygon's edges, so such a polygon
 // is a line one pixel wide (The Dark Spire draws its wireframe dungeon with
@@ -3501,6 +3514,7 @@ static bool gpu_line_quad(vk::GpuPoly& o, vk::GpuVert* v) {
   return true;
 }
 
+#if DSPERATE_PI4
 // Textures larger than the game's (tex_upscale.h). A frame copies at most two megabytes of them into the arena: a new
 // place's arrive over a few frames, the game's own standing in until then.
 static constexpr u32 kTexCopyWords = 512u << 10;
@@ -3587,6 +3601,7 @@ static u32 gpu_texture_level(const vk::GpuPoly& o, const vk::GpuVert* v, u32 sca
   return st * 4 < xy ? most : st < xy ? std::min(most, 1u) : 0;
 }
 
+#endif
 bool Renderer3D::gpu_submit(const Gpu3D& gx, const Polygon* const* polys, u32 npoly) {
   using namespace ds::gpu::vk;
   const double t0 = g_gpu_trace.on ? now_ms() : 0;
@@ -3600,9 +3615,11 @@ bool Renderer3D::gpu_submit(const Gpu3D& gx, const Polygon* const* polys, u32 np
   u32 sc_cap = 0, nsc = 0; Raster3D::Scissor* const sc_buf = lean_->scissor_buffer(&sc_cap);
   lean_->scissor_count(0);
   const bool alpha_all_fail = rs_->alpha_ref >= 31;
+#if DSPERATE_PI4
   tex_begin();
   static thread_local NarrowSurface surface;
   bool surface_built = false;
+#endif
   for (u32 i = 0; i < npoly; ++i) {
     const Polygon& p = *polys[i];
     if (p.degenerate) continue;
@@ -3632,9 +3649,14 @@ bool Renderer3D::gpu_submit(const Gpu3D& gx, const Polygon* const* polys, u32 np
       xmin = std::min(xmin, d.sx); xmax = std::max(xmax, d.sx);
     }
     o.xmin = xmin; o.xmax = xmax;
+#if DSPERATE_PI4
     bool as_line = wire || (!p.shadow_mask && !p.shadow && ((p.texparam >> 26) & 7) == 0);
+#else
+    const bool as_line = wire || (!p.shadow_mask && !p.shadow && ((p.texparam >> 26) & 7) == 0);
+#endif
     s32 mid2x = 0, mid2y = 0; bool steep_edge = false;
     if (wire) { mid2x = gv[nv].sx + gv[nv + 1].sx; mid2y = gv[nv].sy + gv[nv + 1].sy; steep_edge = std::abs(gv[nv + 1].sy - gv[nv].sy) >= std::abs(gv[nv + 1].sx - gv[nv].sx); }
+#if DSPERATE_PI4
     if (as_line && !wire && lean_->scale2() > 2) {   // a narrow polygon of a surface is drawn as it is
       bool thread = false;
       if (NarrowSurface::narrow(gx, p, &thread)) {
@@ -3642,6 +3664,7 @@ bool Renderer3D::gpu_submit(const Gpu3D& gx, const Polygon* const* polys, u32 np
         as_line = surface.state[i] != 2;
       }
     }
+#endif
     if (as_line && gpu_line_quad(o, gv + nv)) {
       if (wire) {
         // The outline is the polygon's own outermost pixels: its right side
@@ -3674,6 +3697,7 @@ bool Renderer3D::gpu_submit(const Gpu3D& gx, const Polygon* const* polys, u32 np
         gpu_arena_top_ += r.words;
       }
       o.tex_offset = res.off; o.tex_w = static_cast<u32>(sh.width); o.tex_h = static_cast<u32>(sh.height); o.flags |= DS_PF_TEXTURED;
+#if DSPERATE_PI4
       bool tex_part = false;
       if (u32 level = tex_level_ ? gpu_texture_level(o, gv + o.first_vert, lean_->scale2(), tex_level_) : 0; level) {
         u32 off = 0;
@@ -3690,8 +3714,13 @@ bool Renderer3D::gpu_submit(const Gpu3D& gx, const Polygon* const* polys, u32 np
           r.transparent = up->transparent; r.alpha_grid = up->alpha_grid; r.grid31 = up->grid31; r.grid_part = up->grid_part;   // where it cuts out and where it does not
         }
       }
+#endif
       const bool may_alpha = (p.texparam & (1u << 29)) || fmt == 5 || fmt == 7 || fmt == 1 || fmt == 6;
+#if DSPERATE_PI4
       if (may_alpha && sc_buf && !tex_part) {   // drawn over what its texture has in it alone; nothing at all: not in the list
+#else
+      if (may_alpha && sc_buf) {   // drawn over what its texture has in it alone; nothing at all: not in the list
+#endif
         s32 rect[4];
         const u32 how = gpu_tex_clip(r, o, gv + o.first_vert, rect);
         if (!how && !poly_dump()) { nv = o.first_vert; continue; }   // (kept under DS_R3D_POLYDUMP: the index is the list's)

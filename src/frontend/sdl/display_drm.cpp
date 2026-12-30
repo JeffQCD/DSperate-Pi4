@@ -111,17 +111,23 @@ bool DrmOut::open(SDL_Window* win, int w, int h, int display_index, bool* turned
   bool found = false;
   int seen = 0;
   for (u32 c : conns) {
+#if DSPERATE_PI4
     // With no room for modes this asks the driver to probe, and HDMI then reads the EDID again and rebuilds the audio
     // description under an open stream (sound lost now and then on a Pi): one mode's room takes the list it has.
     drmu::mode_modeinfo one = {};
+#endif
     drmu::mode_get_connector gc = {};
     gc.connector_id = c;
+#if DSPERATE_PI4
     gc.modes_ptr = reinterpret_cast<uint64_t>(&one); gc.count_modes = 1;
+#endif
     if (ioctl(fd_, drmu::IOCTL_MODE_GETCONNECTOR, &gc) < 0) continue;
+#if DSPERATE_PI4
     if (gc.count_modes == 0) {
       gc = {}; gc.connector_id = c;
       if (ioctl(fd_, drmu::IOCTL_MODE_GETCONNECTOR, &gc) < 0) continue;
     }
+#endif
     std::vector<drmu::mode_modeinfo> modes(gc.count_modes);
     std::vector<u32> cencs(gc.count_encoders);
     gc.modes_ptr = reinterpret_cast<uint64_t>(modes.data());
@@ -171,22 +177,27 @@ bool DrmOut::open(SDL_Window* win, int w, int h, int display_index, bool* turned
   if (ioctl(fd_, drmu::IOCTL_MODE_SETCRTC, &sc) < 0) { std::perror("drm: SETCRTC"); close(); return false; }
   bufs_[0].busy = true;
   on_screen_ = 0;
+#if DSPERATE_PI4
   panel_w_ = w_; panel_h_ = h_;
   if (const char* e = std::getenv("DS_KMS_SCALE"); e && std::atoi(e) == 0) scales_ = false;
+#endif
   pending_ = -1;
   queued_ = -1;
   dead_ = false;
   g_outs.push_back(this);
   std::fprintf(stderr, "drm: display %d on connector %u crtc %u, %dx%d@%u\n",
                display_index, conn_, crtc_, w_, h_, mode.vrefresh);
+#if DSPERATE_PI4
   parts_on_ = 0;
   u32 bit = 0;
   for (size_t i = 0; i < crtcs.size(); ++i) if (crtcs[i] == crtc_) bit = 1u << i;
   static const bool parts_env = [] { const char* e = std::getenv("DS_KMS_PARTS"); return !e || std::atoi(e) != 0; }();
   parts_ok_ = parts_env && scales_ && !parts_refused_ && find_planes(bit);
+#endif
   return true;
 }
 
+#if DSPERATE_PI4
 bool DrmOut::find_planes(u32 crtc_bit) {
   for (Plane& p : plane_) p = Plane{};
   for (const uint64_t c : {drmu::CLIENT_CAP_UNIVERSAL_PLANES, drmu::CLIENT_CAP_ATOMIC}) {
@@ -324,6 +335,7 @@ bool DrmOut::scale_from(int w, int h) {
   return ok;
 }
 
+#endif
 void DrmOut::close() {
   if (fd_ >= 0) {
     // Let an outstanding flip retire before its buffer is unmapped.
@@ -334,7 +346,11 @@ void DrmOut::close() {
   g_outs.erase(std::remove(g_outs.begin(), g_outs.end(), this), g_outs.end());
   fd_ = -1; crtc_ = 0; conn_ = 0;
   cur_ = on_screen_ = pending_ = queued_ = -1;
+#if DSPERATE_PI4
   w_ = h_ = panel_w_ = panel_h_ = 0;
+#else
+  w_ = h_ = 0;
+#endif
   dead_ = false;
 }
 
@@ -346,6 +362,7 @@ void DrmOut::retire() {
   if (queued_ >= 0) { const int q = queued_; queued_ = -1; if (!flip(q)) dead_ = true; }
 }
 
+#if DSPERATE_PI4
 // The planes back to one, by the calls of before atomic; a page flip follows.
 bool DrmOut::whole_again(int i) {
   drmu::mode_set_plane off = {};
@@ -359,7 +376,9 @@ bool DrmOut::whole_again(int i) {
   return true;
 }
 
+#endif
 bool DrmOut::flip(int i) {
+#if DSPERATE_PI4
   parts_flip_ = false;
   if (bufs_[i].parts || parts_on_) {
     parts_flip_ = commit(i);
@@ -382,6 +401,14 @@ bool DrmOut::flip(int i) {
     pf.user_data = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(this));
     if (ioctl(fd_, drmu::IOCTL_MODE_PAGE_FLIP, &pf) < 0) { std::perror("drm: PAGE_FLIP"); bufs_[i].busy = false; return false; }
   }
+#else
+  drmu::mode_crtc_page_flip pf = {};
+  pf.crtc_id = crtc_;
+  pf.fb_id = bufs_[i].fb;
+  pf.flags = drmu::PAGE_FLIP_EVENT;
+  pf.user_data = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(this));
+  if (ioctl(fd_, drmu::IOCTL_MODE_PAGE_FLIP, &pf) < 0) { std::perror("drm: PAGE_FLIP"); bufs_[i].busy = false; return false; }
+#endif
   pending_ = i;
   // The flip is applied by a kernel worker queued on this core. Under a real-time thread that keeps the core
   // for the whole frame (a title over budget) it does not run before the next vblank, and every flip then
@@ -437,7 +464,9 @@ u32* DrmOut::begin_frame() {
     for (int i = 0; i < nbufs_; ++i)
       if (!bufs_[i].busy) {
         cur_ = i;
+#if DSPERATE_PI4
         bufs_[i].parts = 0;
+#endif
         if (!gpu_writes_) dmaheap::sync_begin_write(bufs_[i].fd);
         return bufs_[i].px;
       }

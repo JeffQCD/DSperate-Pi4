@@ -58,6 +58,7 @@ public:
   bool present(ScanoutOut& out, const u32* const fb[2], const View* views, int nviews, int rot, int lw, int lh, u8 inset_alpha,
                SDL_Rect drawn = SDL_Rect{0, 0, 0, 0}, u32 grid = 256,
                const gpu::kern::ColourLut* colour = nullptr, u32 filter = kNearest, const Merge3D* merge = nullptr);
+#if DSPERATE_PI4
   // The 2D filter (present_v3d.frag KIND 5, 6): 0 off, 1 edges at 45 degrees, 2 the flatter slopes too. Every screen
   // is then drawn first at 3x (or its 3D layer's scale, if more), 2D and 3D, and the view takes that picture.
   // 3-6 instead of it, a screen's own pattern over the views at the panel's pixels: 3 an LCD's grid, 4 the DS Lite's
@@ -68,6 +69,7 @@ public:
   // buffer is not shown nor drawn. n 0: the buffer is the panel's picture.
   void set_parts(const ScanoutOut::Part* p, int n);
   bool filter_2d_supported() const;
+#endif
   // Canvas for the frontend's overlays (OSD, pause menu, notices) for the
   // coming frame: `lw`x`lh`, pitch `lw`, 0xAARRGGBB, alpha honoured,
   // host-cached. Pre-cleared where the frame before last drew.
